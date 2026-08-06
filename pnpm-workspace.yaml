@@ -1,0 +1,6 @@
+minimumReleaseAge: 4320
+verifyDepsBeforeRun: false
+allowBuilds:
+  better-sqlite3: true
+  koffi: true
+  sharp: true
