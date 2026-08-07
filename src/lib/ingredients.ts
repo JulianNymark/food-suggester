@@ -1,5 +1,5 @@
 import { getDb, seedNutrients } from "@/lib/db";
-import { searchBestMatch, getFood } from "@/lib/usda";
+import { searchBestMatch, getFood, searchFoodCandidates } from "@/lib/usda";
 import { mapUsdaNutrient, fallbackNutrientMeta, slugify } from "@/lib/nutrients";
 import { webSearch, webFetch } from "@/lib/websearch";
 import { extractIngredientNutrition, extractNutrientMeta } from "@/lib/extract";
@@ -18,12 +18,17 @@ function normalizeUnit(usdaUnit: string): string {
   }
 }
 
+export type VerificationStatus = "auto" | "verified" | "corrected";
+
 export type StoredIngredient = {
   id: number;
   name: string;
   source: string | null;
   usda_fdc_id: number | null;
   last_verified_at: string | null;
+  verification_status: VerificationStatus;
+  agent_verified_at: string | null;
+  verification_notes: string | null;
   nutrients: {
     slug: string;
     name: string;
@@ -39,6 +44,9 @@ function rowToIngredient(row: {
   source: string | null;
   usda_fdc_id: number | null;
   last_verified_at: string | null;
+  verification_status: string | null;
+  agent_verified_at: string | null;
+  verification_notes: string | null;
 }): StoredIngredient {
   const db = getDb();
   const nutrients = db
@@ -57,8 +65,18 @@ function rowToIngredient(row: {
       name: string | null;
       category: string | null;
     }[];
+  const status = row.verification_status === "verified" || row.verification_status === "corrected"
+    ? row.verification_status
+    : "auto";
   return {
-    ...row,
+    id: row.id,
+    name: row.name,
+    source: row.source,
+    usda_fdc_id: row.usda_fdc_id,
+    last_verified_at: row.last_verified_at,
+    verification_status: status,
+    agent_verified_at: row.agent_verified_at,
+    verification_notes: row.verification_notes,
     nutrients: nutrients.map((n) => ({
       slug: n.slug,
       name: n.name ?? n.slug,
@@ -69,10 +87,13 @@ function rowToIngredient(row: {
   };
 }
 
+const INGREDIENT_COLS = `id, name, source, usda_fdc_id, last_verified_at,
+                          verification_status, agent_verified_at, verification_notes`;
+
 export function getIngredientById(id: number): StoredIngredient | null {
   const db = getDb();
   const row = db
-    .prepare(`SELECT id, name, source, usda_fdc_id, last_verified_at FROM ingredients WHERE id = ?`)
+    .prepare(`SELECT ${INGREDIENT_COLS} FROM ingredients WHERE id = ?`)
     .get(id) as StoredIngredient | undefined;
   return row ? rowToIngredient(row) : null;
 }
@@ -84,7 +105,7 @@ export function getIngredientByName(name: string): StoredIngredient | null {
   // case-sensitive = would miss and fall through to a fresh (wrong) USDA
   // auto-match. COLLATE NOCASE makes the lookup forgiving of case alone.
   const row = db
-    .prepare(`SELECT id, name, source, usda_fdc_id, last_verified_at FROM ingredients WHERE name = ? COLLATE NOCASE`)
+    .prepare(`SELECT ${INGREDIENT_COLS} FROM ingredients WHERE name = ? COLLATE NOCASE`)
     .get(name) as StoredIngredient | undefined;
   return row ? rowToIngredient(row) : null;
 }
@@ -93,7 +114,7 @@ export function searchIngredients(q: string, limit = 50): StoredIngredient[] {
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT id, name, source, usda_fdc_id, last_verified_at
+      `SELECT ${INGREDIENT_COLS}
        FROM ingredients
        WHERE name LIKE ? ESCAPE '\\'
        ORDER BY name LIMIT ?`,
@@ -400,6 +421,164 @@ export function setIngredientNutrient(
      VALUES (?, ?, ?, ?, 'agent')`,
   ).run(ingredientId, nutrientSlug, amountPer100g, unit);
   return { ok: true, ingredient_id: ingredientId, nutrient_slug: nutrientSlug };
+}
+
+// Mark an ingredient's stored data as agent-reviewed. `status`:
+//   - "verified": the agent sanity-checked the data and found it correct /
+//     complete enough — don't re-research it speculatively.
+//   - "corrected": the agent found issues and fixed them (set_ingredient_nutrients,
+//     re-pick of fdc_id, etc.) — the stored data is now the agent's best
+//     version, not raw upstream output.
+// `notes` is optional free-text about what was changed/confirmed. This is the
+// "remember the fix" hook: once an ingredient is verified/corrected, the
+// agent should trust the stored data and not repeat the research labor.
+export function markIngredientVerified(
+  ingredientId: number,
+  status: "verified" | "corrected",
+  notes?: string,
+): { ok: boolean; ingredient_id: number; verification_status: VerificationStatus; agent_verified_at: string } {
+  const db = getDb();
+  const ing = db
+    .prepare(`SELECT id FROM ingredients WHERE id = ?`)
+    .get(ingredientId) as { id: number } | undefined;
+  if (!ing) throw new LookupError("not_found", "Ingredient not found");
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE ingredients
+       SET verification_status = ?, agent_verified_at = ?, verification_notes = COALESCE(?, verification_notes)
+     WHERE id = ?`,
+  ).run(status, now, notes ?? null, ingredientId);
+  return { ok: true, ingredient_id: ingredientId, verification_status: status, agent_verified_at: now };
+}
+
+// Batch version of setIngredientNutrient — set/override several nutrient
+// values for an ingredient in one call, from the agent's own judgment (not
+// USDA). Used during a correction pass (e.g. after review_ingredient) to
+// fill multiple missing fields (water, caffeine, added_sugars...) at once.
+// Each value is tagged source='agent' so its non-USDA origin is auditable.
+export type AgentNutrientSet = {
+  nutrient_slug: string;
+  amount_per_100g: number;
+  unit: string;
+};
+
+export function setIngredientNutrientsBatch(
+  ingredientId: number,
+  nutrients: AgentNutrientSet[],
+): { ok: boolean; ingredient_id: number; updated: number } {
+  const db = getDb();
+  const ing = db
+    .prepare(`SELECT id FROM ingredients WHERE id = ?`)
+    .get(ingredientId) as { id: number } | undefined;
+  if (!ing) throw new LookupError("not_found", "Ingredient not found");
+  let updated = 0;
+  const tx = db.transaction(() => {
+    for (const n of nutrients) {
+      if (!n.nutrient_slug) continue;
+      if (!Number.isFinite(n.amount_per_100g) || n.amount_per_100g < 0) continue;
+      if (!n.unit) continue;
+      // Ensure a nutrients metadata row exists (bare, no RDI) so the
+      // ingredient_nutrients row joins cleanly.
+      db.prepare(
+        `INSERT OR IGNORE INTO nutrients (slug, name, unit, category) VALUES (?, ?, ?, 'other')`,
+      ).run(n.nutrient_slug, n.nutrient_slug, n.unit);
+      db.prepare(
+        `INSERT OR REPLACE INTO ingredient_nutrients
+         (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
+         VALUES (?, ?, ?, ?, 'agent')`,
+      ).run(ingredientId, n.nutrient_slug, n.amount_per_100g, n.unit);
+      updated++;
+    }
+  });
+  tx();
+  return { ok: true, ingredient_id: ingredientId, updated };
+}
+
+// The sanity-check research pass. Given an ingredient id, runs in parallel:
+//   1. Re-searches USDA with the stored name (ALL data types incl. Branded,
+//      so a branded product that the original auto-match missed — because
+//      searchBestMatch only queries Foundation/SR Legacy/Survey — shows up).
+//   2. Optionally re-searches USDA with a variant query (the name + a category
+//      word inferred from the source/name, e.g. "Red Bull" → "Red Bull energy
+//      drink") to bias toward the right product.
+//   3. Web search for "{name} nutrition facts per 100g" — surfaces branded
+//      product pages / nutrition databases that often carry fields USDA's
+//      Branded entries omit (water, caffeine, added sugars on raw sugars...).
+//   4. Fetches the top promising web result for richer content.
+// Returns everything in a structured payload for the LLM to judge. The LLM
+// then decides: switch to a better USDA candidate (lookup_ingredient with
+// fdc_id), fill missing fields (set_ingredient_nutrients), or confirm the
+// data is fine (mark_ingredient_verified). Does NOT mutate anything itself.
+export type IngredientReview = {
+  ingredient: StoredIngredient;
+  usda_candidates: {
+    query: string;
+    candidates: Awaited<ReturnType<typeof searchFoodCandidates>>;
+  }[];
+  web_results: Awaited<ReturnType<typeof webSearch>>;
+  web_page: Awaited<ReturnType<typeof webFetch>> | null;
+};
+
+export async function reviewIngredient(
+  ingredientId: number,
+): Promise<IngredientReview> {
+  const ingredient = getIngredientById(ingredientId);
+  if (!ingredient) throw new LookupError("not_found", "Ingredient not found");
+
+  // Build a couple of USDA query variants. The stored name is always tried
+  // against ALL data types (the original auto-match only queried
+  // Foundation/SR Legacy/Survey, so Branded products were missed). A variant
+  // query biases toward the right category for branded/ambiguous names.
+  const queries = [ingredient.name];
+  const lower = ingredient.name.toLowerCase();
+  const categoryHint =
+    /red bull|monster|rockstar|cocacola|coca-cola|coke|pepsi|sprite|fanta|energy drink|soda|cola/i.test(lower)
+      ? "energy drink"
+      : /candy|gummy|chocolate|snickers|reese|twix|skittles/i.test(lower)
+        ? "candy"
+        : null;
+  if (categoryHint && !lower.includes(categoryHint)) {
+    queries.push(`${ingredient.name} ${categoryHint}`);
+  }
+
+  const [usdaResults, webResults] = await Promise.all([
+    Promise.all(
+      queries.map(async (q) => ({
+        query: q,
+        candidates: await searchFoodCandidates(q, {
+          pageSize: 8,
+          // No dataType filter → searches everything (Foundation, SR Legacy,
+          // Survey, AND Branded). Branded is where packaged products live.
+        }),
+      })),
+    ),
+    webSearch(`${ingredient.name} nutrition facts per 100g water caffeine`, {
+      limit: 6,
+    }),
+  ]);
+
+  // Fetch the top promising web page for richer content.
+  let webPage: Awaited<ReturnType<typeof webFetch>> | null = null;
+  for (const r of webResults) {
+    if (/nutrition|usda|food|healthline|verywell|myfooddata|fatsecret|wikipedia/i.test(r.url)) {
+      try {
+        const p = await webFetch(r.url, { maxChars: 8000 });
+        if (p.content && p.content.length > 200) {
+          webPage = p;
+          break;
+        }
+      } catch {
+        // try next
+      }
+    }
+  }
+
+  return {
+    ingredient,
+    usda_candidates: usdaResults,
+    web_results: webResults,
+    web_page: webPage,
+  };
 }
 
 export class LookupError extends Error {

@@ -7,19 +7,38 @@ const COOKIE_NAME = "fs_sess";
 const SESSION_TTL = 60 * 60 * 24 * 30; // 30 days, seconds
 const SCRYPT_KEYLEN = 64;
 
-// SESSION_SECRET: if missing, generate ephemeral (sessions won't survive
-// restart in dev — acceptable; warn). Set it in prod.
-const SECRET =
-  process.env.SESSION_SECRET ??
-  (() => {
-    console.warn(
-      "[auth] SESSION_SECRET not set — using ephemeral random secret. " +
-        "Sessions will not survive a restart. Set SESSION_SECRET in prod.",
-    );
-    return randomBytes(32).toString("hex");
-  })();
-
 export const isProd = process.env.NODE_ENV === "production";
+
+// SESSION_SECRET must be a stable value in prod: the signed-cookie session
+// is HMAC'd with it, so a different secret per process (or per cold start)
+// invalidates every existing session. Lazy so a missing-secret throw never
+// fires during `next build` (which sets NODE_ENV=production but never signs).
+let _secret: string | null = null;
+
+function getSecret(): string {
+  if (_secret) return _secret;
+  const env = process.env.SESSION_SECRET;
+  if (env) {
+    _secret = env;
+    return _secret;
+  }
+  if (isProd) {
+    throw new HttpError(
+      500,
+      "session_secret_missing",
+      "SESSION_SECRET is not set. In production this must be a stable secret, " +
+        "otherwise every machine restart logs everyone out. Set it with: " +
+        "fly secrets set SESSION_SECRET=$(openssl rand -hex 32)",
+    );
+  }
+  // dev only: ephemeral, warn once.
+  _secret = randomBytes(32).toString("hex");
+  console.warn(
+    "[auth] SESSION_SECRET not set — using ephemeral random secret. " +
+      "Sessions will not survive a restart. Set SESSION_SECRET in prod.",
+  );
+  return _secret;
+}
 
 // ---- password hashing (scrypt) ----
 export function hashPassword(password: string): string {
@@ -42,7 +61,7 @@ export function verifyPassword(password: string, stored: string): boolean {
 
 // ---- signed cookie session: payload = `${userId}:${exp}` ----
 function sign(payload: string): string {
-  return createHmac("sha256", SECRET).update(payload).digest("hex");
+  return createHmac("sha256", getSecret()).update(payload).digest("hex");
 }
 
 export function makeSessionCookie(userId: number): string {

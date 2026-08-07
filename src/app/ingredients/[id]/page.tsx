@@ -21,11 +21,31 @@ export default async function IngredientDetailPage({
 
   const db = getDb();
   const ingredient = db
-    .prepare(`SELECT id, name, source, usda_fdc_id, last_verified_at FROM ingredients WHERE id = ?`)
+    .prepare(
+      `SELECT id, name, source, usda_fdc_id, last_verified_at,
+              verification_status, agent_verified_at, verification_notes
+       FROM ingredients WHERE id = ?`,
+    )
     .get(ingredientId) as
-    | { id: number; name: string; source: string; usda_fdc_id: number; last_verified_at: string }
+    | {
+        id: number;
+        name: string;
+        source: string;
+        usda_fdc_id: number;
+        last_verified_at: string;
+        verification_status: string;
+        agent_verified_at: string | null;
+        verification_notes: string | null;
+      }
     | undefined;
   if (!ingredient) notFound();
+
+  const verifiedBadge =
+    ingredient.verification_status === "corrected"
+      ? { label: "corrected by agent", color: "#1b873f" }
+      : ingredient.verification_status === "verified"
+        ? { label: "verified by agent", color: "#2f6dc2" }
+        : null;
 
   const rows = db
     .prepare(
@@ -98,9 +118,23 @@ export default async function IngredientDetailPage({
           ) : (
             ingredient.source
           )}
-          {" · verified "}
+          {" · fetched "}
           {ingredient.last_verified_at ?? "never"}
+          {verifiedBadge && (
+            <>
+              {" · "}
+              <span style={{ color: verifiedBadge.color, fontWeight: 600 }}>
+                {verifiedBadge.label}
+              </span>
+              {ingredient.agent_verified_at ? ` ${ingredient.agent_verified_at.slice(0, 10)}` : ""}
+            </>
+          )}
         </p>
+        {ingredient.verification_notes && (
+          <p className="muted" style={{ fontSize: "0.85rem", marginTop: 4 }}>
+            Notes: {ingredient.verification_notes}
+          </p>
+        )}
       </section>
 
       <section className="card" style={{ marginTop: "1rem" }}>

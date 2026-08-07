@@ -18,6 +18,9 @@ import {
   refreshIngredientNutrition,
   storeIngredientByFdcId,
   setIngredientNutrient,
+  setIngredientNutrientsBatch,
+  markIngredientVerified,
+  reviewIngredient,
   LookupError,
 } from "@/lib/ingredients";
 import { searchFoodCandidates } from "@/lib/usda";
@@ -405,6 +408,105 @@ const update_ingredient_nutrition = asTool(
     } catch (e) {
       if (e instanceof LookupError)
         return errShape(e.code, e.message, e.retryHint);
+      throw e;
+    }
+  },
+);
+
+const review_ingredient = asTool(
+  "review_ingredient",
+  "Sanity-check + re-research an ingredient's stored nutrition. Runs in parallel: (1) re-searches USDA with the stored name across ALL data types (including Branded — the original auto-match only queried Foundation/SR Legacy/Survey, so branded products were often missed), (2) optionally re-searches USDA with a category-biased variant query, (3) web-searchs for the product's nutrition facts, (4) fetches the top promising web page. Returns the current stored ingredient, the USDA candidates found (with nutrient snapshots), and the web findings — but does NOT mutate anything. Use this when the user says an entry 'looks wrong', 'has no X', 'is missing Y', 'update it', 'fix it', or when your own judgement after lookup_ingredient tells you the data is suspicious (a beverage with no water, a salty food with no sodium, a candy with no sugars). After reviewing, JUDGE the findings yourself and apply fixes via lookup_ingredient (with a better fdc_id to switch the USDA source) and/or set_ingredient_nutrients (to fill missing/wrong values from your own research), then call mark_ingredient_verified so you don't repeat this labor next time.",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer", description: "The ingredient to review." },
+    },
+    required: ["ingredient_id"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const id = num(args.ingredient_id);
+    if (!id) return errShape("bad_request", "ingredient_id required");
+    try {
+      const review = await reviewIngredient(id);
+      return { review };
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message);
+      throw e;
+    }
+  },
+);
+
+const set_ingredient_nutrients = asTool(
+  "set_ingredient_nutrients",
+  "Batch version of set_ingredient_nutrient — set/override SEVERAL nutrient values for an ingredient in one call, from YOUR judgment (not USDA). Use after review_ingredient to fill multiple missing/wrong fields at once (e.g. add water + caffeine + correct added_sugars on a beverage). Each value is tagged source='agent' so its non-USDA origin is auditable. Same rules as set_ingredient_nutrient: only set values you can justify from the review's web/USDA findings or from first principles (a beverage is mostly water; a raw sugar's added_sugars = its sugars).",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer", description: "The ingredient to update." },
+      nutrients: {
+        type: "array",
+        description: "Nutrient values to set/override.",
+        items: {
+          type: "object",
+          properties: {
+            nutrient_slug: { type: "string", description: "Nutrient slug, e.g. 'water', 'caffeine', 'added_sugars'." },
+            amount_per_100g: { type: "number", description: "Amount per 100g of the ingredient." },
+            unit: { type: "string", description: "Unit, e.g. 'g', 'mg'. Must match the nutrient's unit." },
+          },
+          required: ["nutrient_slug", "amount_per_100g", "unit"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["ingredient_id", "nutrients"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const id = num(args.ingredient_id);
+    if (!id) return errShape("bad_request", "ingredient_id required");
+    const list = Array.isArray(args.nutrients) ? args.nutrients : [];
+    if (list.length === 0) return errShape("bad_request", "nutrients[] required");
+    const cleaned: { nutrient_slug: string; amount_per_100g: number; unit: string }[] = [];
+    for (const n of list) {
+      const slug = str((n as Record<string, unknown>)?.nutrient_slug);
+      const amount = num((n as Record<string, unknown>)?.amount_per_100g);
+      const unit = str((n as Record<string, unknown>)?.unit);
+      if (slug && amount != null && unit) cleaned.push({ nutrient_slug: slug, amount_per_100g: amount, unit });
+    }
+    if (cleaned.length === 0) return errShape("bad_request", "no valid nutrient entries");
+    try {
+      return setIngredientNutrientsBatch(id, cleaned);
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message);
+      throw e;
+    }
+  },
+);
+
+const mark_ingredient_verified = asTool(
+  "mark_ingredient_verified",
+  "Mark an ingredient's stored data as agent-reviewed so you don't re-research it speculatively next time. Use 'verified' when you sanity-checked the data and found it correct/complete enough. Use 'corrected' when you found issues and fixed them (via lookup_ingredient with a better fdc_id, set_ingredient_nutrients, etc.) — the stored data is now your best version, not raw upstream output. Call this at the end of a review_ingredient + fix flow, once you're satisfied. Optional notes record what you changed/confirmed.",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer" },
+      status: { type: "string", enum: ["verified", "corrected"], description: "verified = confirmed good; corrected = found and fixed issues." },
+      notes: { type: "string", description: "Optional: what you confirmed or changed." },
+    },
+    required: ["ingredient_id", "status"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const id = num(args.ingredient_id);
+    const status = str(args.status);
+    if (!id) return errShape("bad_request", "ingredient_id required");
+    if (status !== "verified" && status !== "corrected")
+      return errShape("bad_request", "status must be 'verified' or 'corrected'");
+    try {
+      return markIngredientVerified(id, status, str(args.notes) || undefined);
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message);
       throw e;
     }
   },
@@ -853,7 +955,10 @@ const ALL_TOOLS: ToolDef[] = [
   search_ingredients,
   get_ingredient,
   set_ingredient_nutrient,
+  set_ingredient_nutrients,
   update_ingredient_nutrition,
+  review_ingredient,
+  mark_ingredient_verified,
   list_nutrients,
   lookup_nutrient_rdi,
   bootstrap_nutrient_rdis,

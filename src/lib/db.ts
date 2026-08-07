@@ -64,13 +64,16 @@ CREATE TABLE IF NOT EXISTS nutrients (
 );
 
 CREATE TABLE IF NOT EXISTS ingredients (
-  id               INTEGER PRIMARY KEY AUTOINCREMENT,
-  name             TEXT NOT NULL UNIQUE,
-  source           TEXT,                         -- "usda" | "web" | "llm"
-  usda_fdc_id      INTEGER,
-  last_verified_at TEXT,
-  raw              TEXT,                         -- JSON blob of original response
-  created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  name                TEXT NOT NULL UNIQUE,
+  source              TEXT,                         -- "usda" | "web" | "llm" | "unresolved"
+  usda_fdc_id         INTEGER,
+  last_verified_at   TEXT,                          -- last time nutrition was (re)fetched from upstream
+  verification_status TEXT NOT NULL DEFAULT 'auto',  -- auto|verified|corrected — agent's judgement of the stored data
+  agent_verified_at   TEXT,                          -- when the agent last sanity-checked / corrected this entry (null = never reviewed)
+  verification_notes  TEXT,                          -- optional free-text from the agent about what it changed / confirmed
+  raw                 TEXT,                          -- JSON blob of original response
+  created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
 CREATE TABLE IF NOT EXISTS ingredient_nutrients (
@@ -181,6 +184,22 @@ function migrate(db: Database.Database) {
   }
   if (!nutrientHas.has("rdi_ceiling_soft_pct")) {
     db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_ceiling_soft_pct REAL`);
+  }
+
+  const ingredientCols = db
+    .prepare(`PRAGMA table_info(ingredients)`)
+    .all() as { name: string }[];
+  const ingredientHas = new Set(ingredientCols.map((c) => c.name));
+  if (!ingredientHas.has("verification_status")) {
+    db.exec(
+      `ALTER TABLE ingredients ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'auto'`,
+    );
+  }
+  if (!ingredientHas.has("agent_verified_at")) {
+    db.exec(`ALTER TABLE ingredients ADD COLUMN agent_verified_at TEXT`);
+  }
+  if (!ingredientHas.has("verification_notes")) {
+    db.exec(`ALTER TABLE ingredients ADD COLUMN verification_notes TEXT`);
   }
 
   const prefCols = db
