@@ -1,3 +1,5 @@
+import { recordApiQuota } from "@/lib/usage";
+
 const BASE = "https://api.nal.usda.gov/fdc/v1";
 
 export function getApiKey(): string {
@@ -17,6 +19,15 @@ async function fetchWithRetry(
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      const rlLimit = res.headers.get("x-ratelimit-limit");
+      const rlRemaining = res.headers.get("x-ratelimit-remaining");
+      if (rlLimit != null || rlRemaining != null) {
+        recordApiQuota(
+          "usda",
+          rlLimit != null ? Number(rlLimit) : null,
+          rlRemaining != null ? Number(rlRemaining) : null,
+        );
+      }
       // Retry on 429 (rate limit) and 5xx, but NOT on 400 (bad request)
       if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
         if (attempt < attempts) {

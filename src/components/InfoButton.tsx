@@ -19,12 +19,12 @@ export function InfoButton({
       <PopoverTrigger
         className={cn(
           "inline-flex items-center justify-center text-muted-foreground hover:text-foreground",
-          "h-4 w-4 rounded-full transition-colors",
+          "rounded-full p-1 transition-colors hover:bg-muted/20",
           className,
         )}
         aria-label={`More info about ${label}`}
       >
-        <Info className="h-3.5 w-3.5" />
+        <Info className="h-4 w-4" />
       </PopoverTrigger>
       <PopoverContent
         className="text-sm max-w-xs"

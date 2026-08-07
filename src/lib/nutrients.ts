@@ -160,6 +160,9 @@ export type NutrientRow = {
   unit: string;
   category: string | null;
   rdi_value: number | null;
+  rdi_per_kg_value: number | null;
+  rdi_value_male: number | null;
+  rdi_value_female: number | null;
   rdi_source_url: string | null;
   rdi_source_name: string | null;
 };
@@ -168,7 +171,8 @@ export function getNutrientBySlug(slug: string): NutrientRow | null {
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT slug, name, unit, category, rdi_value, rdi_source_url, rdi_source_name
+      `SELECT slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
+              rdi_source_url, rdi_source_name
        FROM nutrients WHERE slug = ?`,
     )
     .get(slug) as NutrientRow | undefined;
@@ -179,7 +183,8 @@ export function getNutrientByName(name: string): NutrientRow | null {
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT slug, name, unit, category, rdi_value, rdi_source_url, rdi_source_name
+      `SELECT slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
+              rdi_source_url, rdi_source_name
        FROM nutrients WHERE name = ? COLLATE NOCASE`,
     )
     .get(name) as NutrientRow | undefined;
@@ -188,6 +193,7 @@ export function getNutrientByName(name: string): NutrientRow | null {
 
 export async function lookupNutrientRdi(
   slugOrName: string,
+  userId?: number | null,
 ): Promise<NutrientRow> {
   const slug = slugify(slugOrName);
   // Existing row?
@@ -211,7 +217,7 @@ export async function lookupNutrientRdi(
     }
   }
 
-  const extracted = await extractNutrientRdi(slugOrName, results, page);
+  const extracted = await extractNutrientRdi(slugOrName, results, page, userId);
   if (!extracted)
     throw new Error(
       `Couldn't find a credible RDI for "${slugOrName}" via web search. Try a more specific name.`,
@@ -220,14 +226,18 @@ export async function lookupNutrientRdi(
   const db = getDb();
   const finalSlug = slugify(extracted.nutrient_name);
   const now = new Date().toISOString();
-  // Upsert the nutrient row with the RDI.
+  // Upsert the nutrient row with the RDI. Gendered columns are nullable —
+  // only filled when the source gave sex-specific targets.
   db.prepare(
-    `INSERT INTO nutrients (slug, name, unit, category, rdi_value, rdi_source_url, rdi_source_name, rdi_fetched_at)
-     VALUES (?, ?, ?, 'other', ?, ?, ?, ?)
+    `INSERT INTO nutrients (slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female, rdi_source_url, rdi_source_name, rdi_fetched_at)
+     VALUES (?, ?, ?, 'other', ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(slug) DO UPDATE SET
        name = excluded.name,
        unit = excluded.unit,
        rdi_value = excluded.rdi_value,
+       rdi_per_kg_value = excluded.rdi_per_kg_value,
+       rdi_value_male = excluded.rdi_value_male,
+       rdi_value_female = excluded.rdi_value_female,
        rdi_source_url = excluded.rdi_source_url,
        rdi_source_name = excluded.rdi_source_name,
        rdi_fetched_at = excluded.rdi_fetched_at`,
@@ -236,6 +246,9 @@ export async function lookupNutrientRdi(
     extracted.nutrient_name,
     extracted.unit,
     extracted.rdi_value,
+    extracted.rdi_per_kg_value,
+    extracted.rdi_value_male,
+    extracted.rdi_value_female,
     extracted.source_url,
     extracted.source_name,
     now,

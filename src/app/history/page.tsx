@@ -2,7 +2,8 @@ import { redirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { listMeals, mealNutrition } from "@/lib/meals";
-import { InfoButton } from "@/components/InfoButton";
+import { getPreferences } from "@/lib/preferences";
+import { NutritionBreakdown } from "@/components/NutritionBreakdown";
 import Link from "next/link";
 import { MealActions } from "./MealActions";
 import { AddMealForm } from "./AddMealForm";
@@ -13,6 +14,7 @@ export default async function HistoryPage() {
   const me = await getUser();
   if (!me) redirect("/login");
   const db = getDb();
+  const prefs = getPreferences(me.id);
 
   const meals = listMeals(me.id);
 
@@ -52,7 +54,7 @@ export default async function HistoryPage() {
         </section>
       ) : (
         meals.map((m) => {
-          const nutrition = mealNutrition(me.id, m.id);
+          const nutrition = mealNutrition(me.id, m.id, prefs.weight_kg, prefs.gender);
           return (
             <section className="card" key={m.id} style={{ marginTop: "1rem" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
@@ -89,36 +91,11 @@ export default async function HistoryPage() {
                     nutrition
                   </summary>
                   <div style={{ marginTop: 6 }}>
-                    {nutrition.map((n) => {
-                      const meta = nutrientMeta.get(n.slug);
-                      const hasRdi = n.rdi_value != null && n.rdi_value > 0;
-                      const over = n.pct != null && n.pct > 100;
-                      return (
-                        <div className="nutri-row" key={n.slug}>
-                          <div className="nutri-label">
-                            <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                              {n.name}
-                              <InfoButton label={n.name} description={meta?.description} />
-                            </span>
-                            <span>
-                              {n.amount} {n.unit}
-                              {hasRdi && <span className="pct"> · {n.pct}% RDI</span>}
-                            </span>
-                          </div>
-                          {hasRdi ? (
-                            <progress
-                              className={over ? "over" : ""}
-                              value={Math.min(n.pct!, 100)}
-                              max={100}
-                            />
-                          ) : (
-                            <div className="muted" style={{ fontSize: "0.85rem" }}>
-                              RDI unknown
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                    <NutritionBreakdown
+                      nutrients={nutrition}
+                      nutrientMeta={nutrientMeta}
+                      weightKg={prefs.weight_kg}
+                    />
                   </div>
                 </details>
               )}

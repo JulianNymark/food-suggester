@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS preferences (
   quick_easy           INTEGER NOT NULL DEFAULT 0,
   disliked_ingredients TEXT,        -- free text / comma-separated
   notes                TEXT,
+  weight_kg            REAL,        -- body weight; used for g/kg RDIs (e.g. protein). NULL = use default.
+  gender               TEXT,        -- male|female|other|NULL (unspecified)
+  timezone             TEXT,        -- IANA tz, e.g. "Europe/Oslo". NULL = UTC.
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
@@ -40,7 +43,10 @@ CREATE TABLE IF NOT EXISTS nutrients (
   unit            TEXT NOT NULL,                 -- "mg", "µg", "g", "kcal"
   category        TEXT,                          -- macro|vitamin|mineral|other
   description     TEXT,                          -- plain-language explanation
-  rdi_value       REAL,                          -- NULL = unknown, agent will look up
+  rdi_value       REAL,                          -- general-adult / average fallback; NULL = unknown, agent will look up
+  rdi_per_kg_value REAL,                         -- NULL = flat RDI; else per-kg-bodyweight/day coefficient (e.g. protein 0.8g/kg) — takes precedence over rdi_value when set
+  rdi_value_male  REAL,                          -- gender-specific target for adult males; NULL = use rdi_value
+  rdi_value_female REAL,                          -- gender-specific target for adult females; NULL = use rdi_value
   rdi_source_url  TEXT,
   rdi_source_name TEXT,
   rdi_fetched_at  TEXT,
@@ -87,11 +93,36 @@ CREATE TABLE IF NOT EXISTS meal_items (
   portion_text  TEXT                             -- user's phrasing "largeish portion"
 );
 
+-- API quota snapshot — one row per external provider, overwritten on every
+-- call with whatever the provider's rate-limit headers last reported.
+CREATE TABLE IF NOT EXISTS api_quota (
+  provider    TEXT PRIMARY KEY,               -- "usda"
+  limit_value INTEGER,                        -- X-RateLimit-Limit
+  remaining   INTEGER,                        -- X-RateLimit-Remaining
+  updated_at  TEXT NOT NULL
+);
+
+-- LLM token/cost usage — one row per completion, so we can sum globally or
+-- per-user. Cost is in USD (OpenRouter reports "credits" ~= USD).
+CREATE TABLE IF NOT EXISTS llm_usage (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id           INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  tag               TEXT,                     -- call site, e.g. "agent_loop", "breakdown"
+  model             TEXT,
+  prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens      INTEGER NOT NULL DEFAULT 0,
+  cost_usd          REAL NOT NULL DEFAULT 0,
+  created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
 -- indexes
 CREATE INDEX IF NOT EXISTS idx_meals_user_eaten ON meals (user_id, eaten_at);
 CREATE INDEX IF NOT EXISTS idx_meal_items_meal ON meal_items (meal_id);
 CREATE INDEX IF NOT EXISTS idx_ingredient_nutrients_ing ON ingredient_nutrients (ingredient_id);
 CREATE INDEX IF NOT EXISTS idx_ingredients_name ON ingredients (name);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_user ON llm_usage (user_id);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage (created_at);
 `;
 
 function migrate(db: Database.Database) {
@@ -117,6 +148,51 @@ function migrate(db: Database.Database) {
   const nutrientHas = new Set(nutrientCols.map((c) => c.name));
   if (!nutrientHas.has("description")) {
     db.exec(`ALTER TABLE nutrients ADD COLUMN description TEXT`);
+  }
+  if (!nutrientHas.has("rdi_per_kg_value")) {
+    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_per_kg_value REAL`);
+  }
+  if (!nutrientHas.has("rdi_value_male")) {
+    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_value_male REAL`);
+  }
+  if (!nutrientHas.has("rdi_value_female")) {
+    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_value_female REAL`);
+  }
+
+  const prefCols = db
+    .prepare(`PRAGMA table_info(preferences)`)
+    .all() as { name: string }[];
+  const prefHas = new Set(prefCols.map((c) => c.name));
+  if (!prefHas.has("weight_kg")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN weight_kg REAL`);
+  }
+  if (!prefHas.has("gender")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN gender TEXT`);
+  }
+  if (!prefHas.has("timezone")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN timezone TEXT`);
+  }
+
+  // One-time fixup: a prior RDI extraction stored the per-kg coefficient
+  // (e.g. protein 0.8) in rdi_value with unit "g/kg" and rdi_per_kg_value
+  // NULL, so effectiveRdi() treated 0.8 as the flat daily total (20g meal →
+  // 2577% RDI). Strip "/kg" from the unit, move the small value into
+  // rdi_per_kg_value, and replace rdi_value with a ~70kg fallback. Idempotent
+  // — only touches rows still carrying a "/kg" unit.
+  const badUnits = db
+    .prepare(`SELECT slug, unit, rdi_value, rdi_per_kg_value FROM nutrients WHERE unit LIKE '%/kg'`)
+    .all() as { slug: string; unit: string; rdi_value: number | null; rdi_per_kg_value: number | null }[];
+  for (const row of badUnits) {
+    const baseUnit = row.unit.replace(/\/kg\s*$/i, "").trim();
+    let rdiValue = row.rdi_value;
+    let rdiPerKg = row.rdi_per_kg_value;
+    if (rdiPerKg == null && rdiValue != null && rdiValue > 0 && rdiValue <= 10) {
+      rdiPerKg = rdiValue;
+      rdiValue = Math.round(rdiValue * 70 * 10) / 10;
+    }
+    db.prepare(
+      `UPDATE nutrients SET unit = ?, rdi_value = ?, rdi_per_kg_value = ? WHERE slug = ?`,
+    ).run(baseUnit, rdiValue, rdiPerKg, row.slug);
   }
 }
 

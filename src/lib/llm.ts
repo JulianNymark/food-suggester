@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { log, preview } from "@/lib/log";
+import { recordLlmUsage } from "@/lib/usage";
 
 // OpenRouter is OpenAI-compatible. We point the openai SDK at it so the same
 // code works for the breakdown call (this milestone) and the agent loop (M5).
@@ -41,7 +42,7 @@ export async function callForJson<T>(
     description: string;
     schema: Record<string, unknown>;
   },
-  opts: { temperature?: number; maxTokens?: number; tag?: string } = {},
+  opts: { temperature?: number; maxTokens?: number; tag?: string; userId?: number | null } = {},
 ): Promise<T> {
   const tag = opts.tag ?? tool.name;
   const maxTokens = opts.maxTokens ?? 800;
@@ -72,6 +73,21 @@ export async function callForJson<T>(
       temperature: opts.temperature ?? 0.2,
       max_tokens: attempt === 1 ? maxTokens : Math.max(maxTokens, 2000),
     });
+
+    const usage = res.usage as
+      | (OpenAI.CompletionUsage & { cost?: number })
+      | undefined;
+    if (usage) {
+      recordLlmUsage({
+        userId: opts.userId ?? null,
+        tag,
+        model: MODEL,
+        promptTokens: usage.prompt_tokens ?? 0,
+        completionTokens: usage.completion_tokens ?? 0,
+        totalTokens: usage.total_tokens ?? 0,
+        costUsd: usage.cost ?? 0,
+      });
+    }
 
     const choice = res.choices[0];
     const finish = choice?.finish_reason;

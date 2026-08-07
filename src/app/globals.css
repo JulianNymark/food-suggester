@@ -11,17 +11,88 @@
   --accent: oklch(0.65 0.15 145);
   --warning: oklch(0.7 0.15 65);
   --radius: 0.5rem;
+  /* shadcn-style aliases so Radix-based components (popover, tooltip) that
+     use bg-popover / text-muted-foreground etc. actually resolve to
+     something instead of silently compiling to no-op utilities. */
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --muted-foreground: var(--muted);
+  --accent-foreground: var(--foreground);
 }
 
-* {
-  border-color: var(--border);
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --radius-md: var(--radius);
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  line-height: 1.5;
+/* Element resets live in @layer base so Tailwind utilities (in @layer
+   utilities, which follows base) can override them — e.g. the InfoButton
+   sizes itself with p-1 / h-4 instead of inheriting the default button
+   padding. Component classes below stay unlayered so they win over utilities. */
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.5;
+  }
+
+  button {
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: var(--card);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font: inherit;
+  }
+  button:hover:enabled {
+    border-color: var(--primary);
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  input {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font: inherit;
+  }
+
+  progress {
+    width: 100%;
+    height: 10px;
+    border: none;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  progress::-webkit-progress-bar {
+    background: var(--border);
+    border-radius: 6px;
+  }
+  progress::-webkit-progress-value {
+    background: var(--primary);
+    border-radius: 6px;
+  }
+  progress.over::-webkit-progress-value {
+    background: var(--warning);
+  }
 }
 
 /* old CSS compat — pages not yet migrated to tailwind */
@@ -64,26 +135,6 @@ body {
 .muted {
   color: var(--muted);
 }
-
-/* progress bars (until tailwind migration) */
-progress {
-  width: 100%;
-  height: 10px;
-  border: none;
-  border-radius: 6px;
-  overflow: hidden;
-}
-progress::-webkit-progress-bar {
-  background: var(--border);
-  border-radius: 6px;
-}
-progress::-webkit-progress-value {
-  background: var(--primary);
-  border-radius: 6px;
-}
-progress.over::-webkit-progress-value {
-  background: var(--warning);
-}
 .nutri-row {
   margin-bottom: 0.75rem;
 }
@@ -95,28 +146,6 @@ progress.over::-webkit-progress-value {
 }
 .nutri-label .pct {
   color: var(--muted);
-}
-
-button {
-  cursor: pointer;
-  border: 1px solid var(--border);
-  background: var(--card);
-  border-radius: 6px;
-  padding: 4px 10px;
-  font: inherit;
-}
-button:hover:enabled {
-  border-color: var(--primary);
-}
-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-input {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 8px;
-  font: inherit;
 }
 .link-btn {
   background: none;

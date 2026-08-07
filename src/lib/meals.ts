@@ -6,6 +6,8 @@ import {
   LookupError,
 } from "@/lib/ingredients";
 import { log } from "@/lib/log";
+import { todayInTimezone, isoNow } from "@/lib/time";
+import { DEFAULT_WEIGHT_KG, type Gender } from "@/lib/preferences";
 
 // ---- types ----
 
@@ -35,7 +37,8 @@ export type NutrientTotal = {
   unit: string;
   category: string | null;
   amount: number;
-  rdi_value: number | null;
+  rdi_value: number | null; // effective daily RDI, already scaled to body weight if per-kg-based
+  rdi_per_kg_value: number | null; // raw g/kg-bodyweight coefficient, present when rdi_value was scaled
   pct: number | null; // null when RDI unknown
 };
 
@@ -52,14 +55,6 @@ export type BreakdownItem = {
 };
 
 // ---- helpers ----
-
-function todayUtc(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function isoNow(): string {
-  return new Date().toISOString();
-}
 
 function rowToMeal(row: {
   id: number;
@@ -87,11 +82,11 @@ function rowToMeal(row: {
 // Get or create an ingredient row for a breakdown item. Tries the DB, then
 // USDA lookup. If USDA misses, creates a stub so the meal still stores — the
 // agent (or user) can refresh it later. Never throws for a missing ingredient.
-async function ensureIngredient(name: string): Promise<number> {
+async function ensureIngredient(name: string, userId?: number | null): Promise<number> {
   const existing = getIngredientByName(name);
   if (existing) return existing.id;
   try {
-    const fresh = await lookupIngredient(name);
+    const fresh = await lookupIngredient(name, userId);
     return fresh.id;
   } catch (e) {
     if (e instanceof LookupError) {
@@ -160,7 +155,7 @@ Rules:
 - Do not include water, salt, or spices unless the description explicitly mentions them in meaningful quantity.
 - Call the record_breakdown tool exactly once.`;
 
-export async function breakdownMeal(description: string): Promise<BreakdownItem[]> {
+export async function breakdownMeal(description: string, userId?: number | null): Promise<BreakdownItem[]> {
   log.info("breakdown.start", { description: description.slice(0, 120) });
   const result = await callForJson<{ items: BreakdownItem[] }>(
     [
@@ -168,7 +163,7 @@ export async function breakdownMeal(description: string): Promise<BreakdownItem[
       { role: "user", content: description },
     ],
     BREAKDOWN_TOOL,
-    { temperature: 0.2, maxTokens: 1500, tag: "breakdown" },
+    { temperature: 0.2, maxTokens: 1500, tag: "breakdown", userId },
   );
   const items = (result.items ?? [])
     .map((it) => ({
@@ -203,7 +198,7 @@ export async function addMeal(
   const description = input.description.trim();
   if (!description) throw new MealError("bad_request", "description required");
 
-  const breakdown = await breakdownMeal(description);
+  const breakdown = await breakdownMeal(description, userId);
 
   const db = getDb();
   const eatenAt = input.eaten_at || isoNow();
@@ -217,7 +212,7 @@ export async function addMeal(
         name: item.ingredient_name,
         grams: item.grams,
       });
-      const ingredient_id = await ensureIngredient(item.ingredient_name);
+      const ingredient_id = await ensureIngredient(item.ingredient_name, userId);
       log.info("add_meal.ingredient_resolved", {
         name: item.ingredient_name,
         ingredient_id,
@@ -333,13 +328,35 @@ export function deleteMeal(userId: number, mealId: number): void {
 
 // ---- nutrition summary for a day ----
 
+// Resolve the daily RDI to compare against. Precedence:
+//   1. per-kg-bodyweight coefficient (e.g. protein 0.8 g/kg) × weight
+//   2. gender-specific target (male/female) when the user set that gender
+//   3. general-adult / average rdi_value (fallback for "other"/unset)
+function effectiveRdi(
+  rdiValue: number | null,
+  rdiPerKg: number | null,
+  weightKg: number,
+  gender?: Gender | null,
+  rdiValueMale?: number | null,
+  rdiValueFemale?: number | null,
+): number | null {
+  if (rdiPerKg != null && rdiPerKg > 0) return rdiPerKg * weightKg;
+  if (gender === "male" && rdiValueMale != null && rdiValueMale > 0) return rdiValueMale;
+  if (gender === "female" && rdiValueFemale != null && rdiValueFemale > 0) return rdiValueFemale;
+  if (rdiValue != null && rdiValue > 0) return rdiValue;
+  return null;
+}
+
 export function nutritionSummary(
   userId: number,
-  date: string = todayUtc(),
+  date: string = todayInTimezone(),
+  weightKg: number = DEFAULT_WEIGHT_KG,
+  gender?: Gender | null,
 ): DaySummary {
   const db = getDb();
   // Sum amount_per_100g * grams/100 across all meal_items of meals eaten on
-  // `date` (UTC, prefix match on the YYYY-MM-DD part of eaten_at).
+  // `date` (prefix match on the YYYY-MM-DD part of eaten_at — the caller
+  // resolves `date` in the user's own timezone via todayInTimezone()).
   const rows = db
     .prepare(
       `SELECT in_n.nutrient_slug AS slug,
@@ -347,6 +364,9 @@ export function nutritionSummary(
               n.unit AS unit,
               n.category AS category,
               n.rdi_value AS rdi_value,
+              n.rdi_per_kg_value AS rdi_per_kg_value,
+              n.rdi_value_male AS rdi_value_male,
+              n.rdi_value_female AS rdi_value_female,
               SUM(in_n.amount_per_100g * mi.grams / 100.0) AS amount
        FROM meals m
        JOIN meal_items mi ON mi.meal_id = m.id
@@ -362,6 +382,9 @@ export function nutritionSummary(
     unit: string;
     category: string | null;
     rdi_value: number | null;
+    rdi_per_kg_value: number | null;
+    rdi_value_male: number | null;
+    rdi_value_female: number | null;
     amount: number;
   }[];
 
@@ -375,15 +398,16 @@ export function nutritionSummary(
   ).c;
 
   const nutrients: NutrientTotal[] = rows.map((r) => {
-    const hasRdi = r.rdi_value != null && r.rdi_value > 0;
+    const rdi = effectiveRdi(r.rdi_value, r.rdi_per_kg_value, weightKg, gender, r.rdi_value_male, r.rdi_value_female);
     return {
       slug: r.slug,
       name: r.name ?? r.slug,
       unit: r.unit,
       category: r.category,
       amount: Math.round(r.amount * 1000) / 1000,
-      rdi_value: r.rdi_value,
-      pct: hasRdi ? Math.round((r.amount / r.rdi_value!) * 1000) / 10 : null,
+      rdi_value: rdi,
+      rdi_per_kg_value: r.rdi_per_kg_value,
+      pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
 
@@ -405,10 +429,12 @@ export type NutrientGap = {
 
 export function nutritionGaps(
   userId: number,
-  date: string = todayUtc(),
+  date: string = todayInTimezone(),
   threshold = 80,
+  weightKg: number = DEFAULT_WEIGHT_KG,
+  gender?: Gender | null,
 ): { date: string; threshold: number; gaps: NutrientGap[]; has_rdi: boolean } {
-  const summary = nutritionSummary(userId, date);
+  const summary = nutritionSummary(userId, date, weightKg, gender);
   const hasRdi = summary.nutrients.some(
     (n) => n.rdi_value != null && n.rdi_value > 0,
   );
@@ -436,14 +462,20 @@ export function nutritionGaps(
 export function mealNutrition(
   userId: number,
   mealId: number,
-): { slug: string; name: string; unit: string; amount: number; rdi_value: number | null; pct: number | null }[] {
+  weightKg: number = DEFAULT_WEIGHT_KG,
+  gender?: Gender | null,
+): NutrientTotal[] {
   const db = getDb();
   const rows = db
     .prepare(
       `SELECT in_n.nutrient_slug AS slug,
               n.name AS name,
               n.unit AS unit,
+              n.category AS category,
               n.rdi_value AS rdi_value,
+              n.rdi_per_kg_value AS rdi_per_kg_value,
+              n.rdi_value_male AS rdi_value_male,
+              n.rdi_value_female AS rdi_value_female,
               SUM(in_n.amount_per_100g * mi.grams / 100.0) AS amount
        FROM meals m
        JOIN meal_items mi ON mi.meal_id = m.id
@@ -457,18 +489,24 @@ export function mealNutrition(
     slug: string;
     name: string | null;
     unit: string;
+    category: string | null;
     rdi_value: number | null;
+    rdi_per_kg_value: number | null;
+    rdi_value_male: number | null;
+    rdi_value_female: number | null;
     amount: number;
   }[];
   return rows.map((r) => {
-    const hasRdi = r.rdi_value != null && r.rdi_value > 0;
+    const rdi = effectiveRdi(r.rdi_value, r.rdi_per_kg_value, weightKg, gender, r.rdi_value_male, r.rdi_value_female);
     return {
       slug: r.slug,
       name: r.name ?? r.slug,
       unit: r.unit,
+      category: r.category,
       amount: Math.round(r.amount * 1000) / 1000,
-      rdi_value: r.rdi_value,
-      pct: hasRdi ? Math.round((r.amount / r.rdi_value!) * 1000) / 10 : null,
+      rdi_value: rdi,
+      rdi_per_kg_value: r.rdi_per_kg_value,
+      pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
 }

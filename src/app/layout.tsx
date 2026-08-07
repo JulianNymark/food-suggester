@@ -3,7 +3,9 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { parseSessionCookie } from "@/lib/auth";
 import { getDb } from "@/lib/db";
+import { getPreferences } from "@/lib/preferences";
 import LogoutButton from "./LogoutButton";
+import { TimezoneSync } from "./TimezoneSync";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -46,6 +48,18 @@ async function HeaderUser() {
   );
 }
 
+// Sync the browser's detected timezone into preferences once, so server-side
+// "today" (nutrition summary, agent gap-checking) matches the user's local
+// day. Only renders (and only fires its one PUT) if logged in and unset.
+async function MaybeTimezoneSync() {
+  const store = await cookies();
+  const userId = parseSessionCookie(store.get("fs_sess")?.value);
+  if (userId == null) return null;
+  const prefs = getPreferences(userId);
+  if (prefs.timezone_set) return null;
+  return <TimezoneSync />;
+}
+
 export default async function RootLayout({
   children,
 }: {
@@ -66,6 +80,7 @@ export default async function RootLayout({
           <HeaderUser />
         </header>
         <main className="site-main">{children}</main>
+        <MaybeTimezoneSync />
       </body>
     </html>
   );

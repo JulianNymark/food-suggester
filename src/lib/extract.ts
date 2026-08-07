@@ -15,6 +15,9 @@ export type ExtractedNutrient = {
 export type ExtractedRdi = {
   nutrient_name: string;
   rdi_value: number;
+  rdi_per_kg_value: number | null;
+  rdi_value_male: number | null;
+  rdi_value_female: number | null;
   unit: string;
   source_url: string;
   source_name: string;
@@ -74,12 +77,31 @@ const RDI_TOOL = {
     type: "object",
     properties: {
       nutrient_name: { type: "string" },
-      rdi_value: { type: "number", description: "RDI for a general adult." },
-      unit: { type: "string", description: "g, mg, µg, IU, kcal." },
+      rdi_value: {
+        type: "number",
+        description:
+          "General-adult daily RDI — the fallback used when gender is unspecified. When gendered values exist, set this to their midpoint (or the source's general-adult value). NEVER store a per-kg coefficient here (use rdi_per_kg_value) and NEVER store a minimum/floor value (e.g. the 130g carb brain-glucose RDA) — use the actual recommended intake target.",
+      },
+      rdi_per_kg_value: {
+        type: ["number", "null"],
+        description:
+          "ONLY set this if the authoritative source expresses the RDI per kilogram of body weight per day (the classic example is protein: ~0.8 g/kg/day per WHO/RDA). This is a coefficient, e.g. 0.8, NOT a total. Set to null for nutrients with a normal flat daily RDI (vitamins, minerals, energy, most macros).",
+      },
+      rdi_value_male: {
+        type: ["number", "null"],
+        description:
+          "Daily RDI specific to adult males, when the source gives gendered values. null if the source only has a general/adult value. Same rules as rdi_value: a target, not a floor.",
+      },
+      rdi_value_female: {
+        type: ["number", "null"],
+        description:
+          "Daily RDI specific to adult females, when the source gives gendered values. null if the source only has a general/adult value. Same rules as rdi_value: a target, not a floor.",
+      },
+      unit: { type: "string", description: "Base mass unit: g, mg, µg, IU, kcal. Never a per-kg unit." },
       source_url: { type: "string", description: "URL where the value was found." },
       source_name: { type: "string", description: "Site / org name, e.g. 'NIH ODS', 'EFSA', 'Mayo Clinic'." },
     },
-    required: ["nutrient_name", "rdi_value", "unit", "source_url", "source_name"],
+    required: ["nutrient_name", "rdi_value", "rdi_per_kg_value", "rdi_value_male", "rdi_value_female", "unit", "source_url", "source_name"],
     additionalProperties: false,
   },
 };
@@ -88,6 +110,7 @@ export async function extractIngredientNutrition(
   ingredientName: string,
   searchResults: SearchResult[],
   page?: WebPage,
+  userId?: number | null,
 ): Promise<ExtractedNutrient[]> {
   const context = buildContext(searchResults, page);
   if (!context.trim()) return [];
@@ -109,7 +132,7 @@ export async function extractIngredientNutrition(
       },
     ],
     NUTRITION_TOOL,
-    { temperature: 0.1, maxTokens: 1000 },
+    { temperature: 0.1, maxTokens: 1000, userId },
   );
   return (result.nutrients ?? [])
     .filter(
@@ -130,6 +153,7 @@ export async function extractNutrientRdi(
   nutrientName: string,
   searchResults: SearchResult[],
   page?: WebPage,
+  userId?: number | null,
 ): Promise<ExtractedRdi | null> {
   const context = buildContext(searchResults, page);
   if (!context.trim()) return null;
@@ -138,11 +162,15 @@ export async function extractNutrientRdi(
       {
         role: "system",
         content:
-          `You extract the Recommended Daily Intake (RDI) for a nutrient for a general adult from web search results. ` +
-          `Prefer authoritative sources: NIH Office of Dietary Supplements, EFSA, WHO, Mayo Clinic, national health agencies. ` +
-          `If sources disagree, pick the most authoritative one and record its value + URL + name. ` +
-          `If you cannot find a credible value, do NOT call the tool — return nothing. ` +
-          `Call record_rdi exactly once with the best value found.`,
+          `You extract the Recommended Daily Intake (RDI) for a nutrient from web search results and store it with its source so it's auditable.\n\n` +
+          `Source priority: NIH Office of Dietary Supplements (ODS), EFSA, WHO, Mayo Clinic, national health agencies, then established nutrition references. If sources disagree, pick the most authoritative and record its URL + name.\n\n` +
+          `READ WHAT EACH NUMBER MEANS BEFORE RECORDING IT. Common traps:\n` +
+          `- "RDA" / "minimum" / "average minimum amount" is a FLOOR, not a target. Example: the carbohydrate RDA is 130g/d — the minimum glucose the brain needs — but actual recommended intake is far higher (men ~200–330g, women ~180–230g). Record the TARGET/recommended intake, not the floor. If a source only gives a floor with no target, do NOT call the tool — return nothing.\n` +
+          `- Per-kg-bodyweight nutrients (protein ~0.8 g/kg/day): put the coefficient in rdi_per_kg_value AND a flat ~70kg-adult fallback in rdi_value. Unit stays the base unit (e.g. "g"), never "g/kg".\n` +
+          `- A single small number (≤ 10) with a "/kg" unit is the per-kg coefficient, not the flat RDI — split it as above.\n\n` +
+          `GENDERED VALUES: when the source gives separate male/female intake targets, fill rdi_value_male and rdi_value_female, and set rdi_value to their midpoint (or the source's general-adult value if it provides one). When the source only has a single general-adult value, put it in rdi_value and leave the gendered fields null.\n\n` +
+          `Units: g, mg, µg, IU, kcal — always the base mass unit, never a per-kg unit.\n\n` +
+          `If you cannot find a credible TARGET value (only floors/minimums or nothing), do NOT call the tool — return nothing. Call record_rdi exactly once with the best values found.`,
       },
       {
         role: "user",
@@ -150,7 +178,7 @@ export async function extractNutrientRdi(
       },
     ],
     RDI_TOOL,
-    { temperature: 0.1, maxTokens: 600 },
+    { temperature: 0.1, maxTokens: 600, userId },
   );
   if (
     !result.nutrient_name ||
@@ -160,13 +188,35 @@ export async function extractNutrientRdi(
   ) {
     return null;
   }
-  return {
+  const numOrNull = (v: unknown): number | null =>
+    typeof v === "number" && v > 0 ? v : null;
+  return normalizeRdi({
     nutrient_name: String(result.nutrient_name).trim(),
     rdi_value: Number(result.rdi_value),
+    rdi_per_kg_value: numOrNull(result.rdi_per_kg_value),
+    rdi_value_male: numOrNull(result.rdi_value_male),
+    rdi_value_female: numOrNull(result.rdi_value_female),
     unit: String(result.unit).trim(),
     source_url: String(result.source_url).trim(),
     source_name: String(result.source_name ?? "").trim() || new URL(result.source_url).hostname,
-  };
+  });
+}
+
+// The model routinely stores the per-kg coefficient (e.g. protein 0.8) in
+// rdi_value with unit "g/kg" and leaves rdi_per_kg_value null — treating the
+// coefficient as the flat daily total. effectiveRdi() then divides a 20g meal
+// by 0.8 → 2577%. Detect that shape and split it back into coefficient +
+// ~70kg fallback so body-weight scaling kicks in.
+function normalizeRdi(r: ExtractedRdi): ExtractedRdi {
+  let { unit, rdi_value, rdi_per_kg_value } = r;
+  if (/\/kg\s*$/i.test(unit)) {
+    unit = unit.replace(/\/kg\s*$/i, "").trim();
+    if (rdi_per_kg_value == null && rdi_value > 0 && rdi_value <= 10) {
+      rdi_per_kg_value = rdi_value;
+      rdi_value = Math.round(rdi_value * 70 * 10) / 10;
+    }
+  }
+  return { ...r, unit, rdi_value, rdi_per_kg_value };
 }
 
 // Helper: store an extracted nutrient's RDI into the nutrients table.

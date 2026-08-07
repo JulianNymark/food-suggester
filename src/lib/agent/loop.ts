@@ -1,9 +1,11 @@
 import type OpenAI from "openai";
 import { getLlm, MODEL } from "@/lib/llm";
-import { getDb } from "@/lib/db";
 import { nutritionGaps } from "@/lib/meals";
+import { getPreferences } from "@/lib/preferences";
+import { todayInTimezone } from "@/lib/time";
 import { buildTools, type ToolCtx } from "@/lib/agent/tools";
 import { log, preview } from "@/lib/log";
+import { recordLlmUsage } from "@/lib/usage";
 
 const MAX_ITERATIONS = 15;
 
@@ -28,33 +30,20 @@ async function buildSystemPrompt(
   userId: number,
   locale?: { country?: string; region?: string } | null,
 ): Promise<string> {
-  const db = getDb();
-  const prefs = db
-    .prepare(
-      `SELECT diet, allergies, quick_easy, disliked_ingredients, notes
-       FROM preferences WHERE user_id = ?`,
-    )
-    .get(userId) as
-    | {
-        diet: string | null;
-        allergies: string | null;
-        quick_easy: number;
-        disliked_ingredients: string | null;
-        notes: string | null;
-      }
-    | undefined;
-
-  const today = new Date().toISOString().slice(0, 10);
-  const gaps = nutritionGaps(userId, today);
+  const prefs = getPreferences(userId);
+  const today = todayInTimezone(prefs.timezone);
+  const gaps = nutritionGaps(userId, today, 80, prefs.weight_kg, prefs.gender);
 
   const prefLines: string[] = [];
-  if (prefs) {
-    if (prefs.diet) prefLines.push(`Diet: ${prefs.diet}`);
-    if (prefs.allergies) prefLines.push(`Allergies: ${prefs.allergies}`);
-    if (prefs.disliked_ingredients) prefLines.push(`Dislikes: ${prefs.disliked_ingredients}`);
-    if (prefs.quick_easy) prefLines.push("Prefers quick & easy meals.");
-    if (prefs.notes) prefLines.push(`Notes: ${prefs.notes}`);
-  }
+  if (prefs.diet) prefLines.push(`Diet: ${prefs.diet}`);
+  if (prefs.allergies) prefLines.push(`Allergies: ${prefs.allergies}`);
+  if (prefs.disliked_ingredients) prefLines.push(`Dislikes: ${prefs.disliked_ingredients}`);
+  if (prefs.quick_easy) prefLines.push("Prefers quick & easy meals.");
+  if (prefs.notes) prefLines.push(`Notes: ${prefs.notes}`);
+  prefLines.push(
+    `Body weight: ${prefs.weight_kg}kg${prefs.weight_kg_set ? "" : " (default — not set by user; ask if precision matters, e.g. for protein targets)"}.`,
+  );
+  if (prefs.gender) prefLines.push(`Gender: ${prefs.gender}`);
 
   const gapLines =
     gaps.gaps.length > 0
@@ -89,7 +78,7 @@ ${locale?.country ? `Country: ${locale.country}${locale.region ? `, region: ${lo
 User preferences:
 ${prefLines.length ? prefLines.join("\n") : "(none set yet)"}
 
-Today's nutrient gaps (${today}, UTC):
+Today's nutrient gaps (${today}, ${prefs.timezone}):
 ${gapLines}
 
 If the gaps list is empty because no meals are logged yet, that's fine — just help the user log what they ate.`;
@@ -133,6 +122,21 @@ export async function runAgentLoop(opts: {
       temperature: 0.3,
       max_tokens: 1500,
     });
+
+    const usage = res.usage as
+      | (OpenAI.CompletionUsage & { cost?: number })
+      | undefined;
+    if (usage) {
+      recordLlmUsage({
+        userId: opts.userId,
+        tag: "agent_loop",
+        model: MODEL,
+        promptTokens: usage.prompt_tokens ?? 0,
+        completionTokens: usage.completion_tokens ?? 0,
+        totalTokens: usage.total_tokens ?? 0,
+        costUsd: usage.cost ?? 0,
+      });
+    }
 
     const msg = res.choices[0]?.message;
     if (!msg) throw new Error("LLM returned no message");

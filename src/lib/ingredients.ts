@@ -99,6 +99,7 @@ export function searchIngredients(q: string, limit = 50): StoredIngredient[] {
 
 export async function lookupIngredient(
   name: string,
+  userId?: number | null,
 ): Promise<StoredIngredient> {
   const existing = getIngredientByName(name);
   if (existing) return existing;
@@ -107,7 +108,7 @@ export async function lookupIngredient(
   if (match) return storeFromUsda(name, match);
 
   // USDA miss → web fallback: search + LLM extract + store with source='web'.
-  return storeFromWeb(name);
+  return storeFromWeb(name, userId);
 }
 
 async function storeFromUsda(
@@ -144,7 +145,7 @@ async function storeFromUsda(
   return getIngredientById(ingredientId)!;
 }
 
-async function storeFromWeb(name: string): Promise<StoredIngredient> {
+async function storeFromWeb(name: string, userId?: number | null): Promise<StoredIngredient> {
   const results = await webSearch(`${name} nutrition per 100g protein fat carbohydrate energy`, {
     limit: 6,
   });
@@ -161,7 +162,7 @@ async function storeFromWeb(name: string): Promise<StoredIngredient> {
     }
   }
 
-  const extracted = await extractIngredientNutrition(name, results, page);
+  const extracted = await extractIngredientNutrition(name, results, page, userId);
   if (extracted.length === 0)
     throw new LookupError(
       "not_found",

@@ -20,6 +20,8 @@ import {
 } from "@/lib/ingredients";
 import { webSearch, webFetch } from "@/lib/websearch";
 import { lookupNutrientRdi } from "@/lib/nutrients";
+import { getPreferences, type Gender } from "@/lib/preferences";
+import { todayInTimezone, isValidTimezone } from "@/lib/time";
 
 // The agent never sees SQL. Each tool maps to a lib call (the same code the
 // /api/* routes use — "what you see == what the agent sees"). Errors come back
@@ -76,36 +78,9 @@ function iso(v: unknown): string | undefined {
 
 const get_user_preferences = asTool(
   "get_user_preferences",
-  "Get the current user's diet, allergies, quick_easy flag, disliked ingredients, and notes.",
+  "Get the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight (kg — used to scale g/kg RDIs like protein), and timezone (used to determine 'today').",
   { type: "object", properties: {}, additionalProperties: false },
-  async (_args, ctx) => {
-    const db = getDb();
-    const row = db
-      .prepare(
-        `SELECT diet, allergies, quick_easy, disliked_ingredients, notes
-         FROM preferences WHERE user_id = ?`,
-      )
-      .get(ctx.userId) as
-      | {
-          diet: string | null;
-          allergies: string | null;
-          quick_easy: number;
-          disliked_ingredients: string | null;
-          notes: string | null;
-        }
-      | undefined;
-    return {
-      preferences: row
-        ? {
-            diet: row.diet,
-            allergies: row.allergies,
-            quick_easy: !!row.quick_easy,
-            disliked_ingredients: row.disliked_ingredients,
-            notes: row.notes,
-          }
-        : null,
-     };
-  },
+  async (_args, ctx) => ({ preferences: getPreferences(ctx.userId) }),
 );
 
 const get_user_location = asTool(
@@ -117,15 +92,23 @@ const get_user_location = asTool(
 
 const get_nutrition_summary = asTool(
   "get_nutrition_summary",
-  "Get the user's nutrition totals for a day (default today, UTC), each nutrient with amount, RDI, and % RDI.",
+  "Get the user's nutrition totals for a day (default today, in the user's own timezone), each nutrient with amount, RDI (scaled to the user's body weight for g/kg nutrients like protein), and % RDI.",
   {
     type: "object",
-    properties: { date: { type: "string", description: "YYYY-MM-DD, default today (UTC)" } },
+    properties: { date: { type: "string", description: "YYYY-MM-DD, default today in the user's timezone" } },
     additionalProperties: false,
   },
-  async (args, ctx) => ({
-    summary: nutritionSummary(ctx.userId, date(args.date) ?? new Date().toISOString().slice(0, 10)),
-  }),
+  async (args, ctx) => {
+    const prefs = getPreferences(ctx.userId);
+      return {
+        summary: nutritionSummary(
+          ctx.userId,
+          date(args.date) ?? todayInTimezone(prefs.timezone),
+          prefs.weight_kg,
+          prefs.gender,
+        ),
+      };
+  },
 );
 
 const get_nutrition_gaps = asTool(
@@ -133,10 +116,13 @@ const get_nutrition_gaps = asTool(
   "Get nutrients the user is short on today (under 80% RDI), sorted by worst deficit. Call this before suggesting meals. Returns has_rdi=false if no RDI values are populated yet.",
   {
     type: "object",
-    properties: { date: { type: "string", description: "YYYY-MM-DD, default today (UTC)" } },
+    properties: { date: { type: "string", description: "YYYY-MM-DD, default today in the user's timezone" } },
     additionalProperties: false,
   },
-  async (args, ctx) => nutritionGaps(ctx.userId, date(args.date)),
+  async (args, ctx) => {
+    const prefs = getPreferences(ctx.userId);
+    return nutritionGaps(ctx.userId, date(args.date) ?? todayInTimezone(prefs.timezone), 80, prefs.weight_kg, prefs.gender);
+  },
 );
 
 const list_meals = asTool(
@@ -261,11 +247,11 @@ const lookup_ingredient = asTool(
     required: ["name"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
     const name = str(args.name);
     if (!name) return errShape("bad_request", "name required");
     try {
-      const ingredient = await lookupIngredient(name);
+      const ingredient = await lookupIngredient(name, ctx.userId);
       return { ingredient };
     } catch (e) {
       if (e instanceof LookupError)
@@ -377,7 +363,7 @@ const list_nutrients = asTool(
 
 const set_user_preferences = asTool(
   "set_user_preferences",
-  "Set the current user's diet, allergies, quick_easy flag, disliked ingredients, and notes. Pass only the fields you want to change; omit fields to leave them as-is.",
+  "Set the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight (kg), and/or timezone (IANA name, e.g. 'Europe/Oslo' — used to determine 'today'). Pass only the fields you want to change; omit fields to leave them as-is.",
   {
     type: "object",
     properties: {
@@ -390,6 +376,9 @@ const set_user_preferences = asTool(
       quick_easy: { type: "boolean", description: "Whether the user prefers quick & easy meals." },
       disliked_ingredients: { type: "string", description: "Comma-separated ingredients the user dislikes." },
       notes: { type: "string", description: "Free-text notes (cooking skill, goals, etc.)." },
+      gender: { type: "string", enum: ["male", "female", "other"], description: "Used to inform sex-specific RDI context." },
+      weight_kg: { type: "number", description: "Body weight in kg. Used to scale g/kg RDIs like protein (default 0.8 g/kg/day)." },
+      timezone: { type: "string", description: "IANA timezone, e.g. 'Europe/Oslo', 'America/New_York'. Used to determine what day is 'today'." },
     },
     additionalProperties: false,
   },
@@ -406,8 +395,14 @@ const set_user_preferences = asTool(
       patch.disliked_ingredients = args.disliked_ingredients;
     if (typeof args.notes === "string")
       patch.notes = args.notes;
+    if (typeof args.gender === "string" && ["male", "female", "other"].includes(args.gender))
+      patch.gender = args.gender as Gender;
+    if (typeof args.weight_kg === "number" && args.weight_kg > 0 && args.weight_kg < 500)
+      patch.weight_kg = args.weight_kg;
+    if (typeof args.timezone === "string" && isValidTimezone(args.timezone))
+      patch.timezone = args.timezone;
     if (Object.keys(patch).length === 0)
-      return errShape("bad_request", "no fields to update");
+      return errShape("bad_request", "no fields to update (or timezone was not a valid IANA name)");
     const cols = Object.keys(patch).join(", ");
     const sets = Object.keys(patch).map((k) => `${k} = ?`).join(", ");
     const vals = Object.values(patch);
@@ -415,27 +410,7 @@ const set_user_preferences = asTool(
       `INSERT INTO preferences (user_id, ${cols}) VALUES (?, ${vals.map(() => "?").join(", ")})
        ON CONFLICT(user_id) DO UPDATE SET ${sets}, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')`,
     ).run(ctx.userId, ...vals, ...vals);
-    const row = db
-      .prepare(
-        `SELECT diet, allergies, quick_easy, disliked_ingredients, notes
-         FROM preferences WHERE user_id = ?`,
-      )
-      .get(ctx.userId) as {
-        diet: string | null;
-        allergies: string | null;
-        quick_easy: number;
-        disliked_ingredients: string | null;
-        notes: string | null;
-      };
-    return {
-      preferences: {
-        diet: row.diet,
-        allergies: row.allergies,
-        quick_easy: !!row.quick_easy,
-        disliked_ingredients: row.disliked_ingredients,
-        notes: row.notes,
-      },
-    };
+    return { preferences: getPreferences(ctx.userId) };
   },
 );
 
@@ -497,11 +472,11 @@ const lookup_nutrient_rdi = asTool(
     required: ["slug_or_name"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
     const name = str(args.slug_or_name);
     if (!name) return errShape("bad_request", "slug_or_name required");
     try {
-      const nutrient = await lookupNutrientRdi(name);
+      const nutrient = await lookupNutrientRdi(name, ctx.userId);
       return { nutrient };
     } catch (e) {
       return errShape("not_found", (e as Error).message ?? `couldn't find RDI for "${name}"`, "search_web");
@@ -520,8 +495,9 @@ const suggest_meals = asTool(
     additionalProperties: false,
   },
   async (args, ctx) => {
-    const today = date(args.date) ?? new Date().toISOString().slice(0, 10);
-    const gapsResult = nutritionGaps(ctx.userId, today);
+    const prefs = getPreferences(ctx.userId);
+    const today = date(args.date) ?? todayInTimezone(prefs.timezone);
+    const gapsResult = nutritionGaps(ctx.userId, today, 80, prefs.weight_kg, prefs.gender);
     if (gapsResult.gaps.length === 0) {
       return {
         suggestions: [],
@@ -549,25 +525,12 @@ const suggest_meals = asTool(
         .all(...gapSlugs) as { id: number; name: string }[]
     ).map((c) => c.name);
 
-    // User preferences for filtering / search context.
-    const prefs = db
-      .prepare(
-        `SELECT diet, allergies, disliked_ingredients, quick_easy
-         FROM preferences WHERE user_id = ?`,
-      )
-      .get(ctx.userId) as
-      | {
-          diet: string | null;
-          allergies: string | null;
-          disliked_ingredients: string | null;
-          quick_easy: number;
-        }
-      | undefined;
-
-    const dietLine = prefs?.diet ? `Diet: ${prefs.diet}.` : "";
-    const allergyLine = prefs?.allergies ? `Avoid: ${prefs.allergies}.` : "";
-    const dislikeLine = prefs?.disliked_ingredients ? `Dislikes: ${prefs.disliked_ingredients}.` : "";
-    const easyLine = prefs?.quick_easy ? "Prefers quick & easy." : "";
+    // User preferences for filtering / search context (already fetched above
+    // as `prefs` — diet/allergies/dislikes/quick_easy fields overlap).
+    const dietLine = prefs.diet ? `Diet: ${prefs.diet}.` : "";
+    const allergyLine = prefs.allergies ? `Avoid: ${prefs.allergies}.` : "";
+    const dislikeLine = prefs.disliked_ingredients ? `Dislikes: ${prefs.disliked_ingredients}.` : "";
+    const easyLine = prefs.quick_easy ? "Prefers quick & easy." : "";
     const prefCtx = [dietLine, allergyLine, dislikeLine, easyLine].filter(Boolean).join(" ");
 
     // Pick 1-2 candidate ingredients and search for meal ideas.
