@@ -8,7 +8,11 @@ import { buildTools, type ToolCtx } from "@/lib/agent/tools";
 import { log, preview } from "@/lib/log";
 import { recordLlmUsage } from "@/lib/usage";
 
-const MAX_ITERATIONS = 15;
+// 25 iterations gives room for multi-task messages (e.g. "log this, fix the
+// nuts, and correct the jam" — each task needs lookup + maybe a review pass +
+// fixes). The prompt separately tells the agent to be efficient and not
+// re-research the same thing, so this is a ceiling, not a target.
+const MAX_ITERATIONS = 25;
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -83,7 +87,10 @@ You operate through tools. You never see SQL or the database directly — every 
 Core rules:
 - To log a meal: call add_meal with a plain-language description. It auto-breaks into ingredients and looks up nutrition (USDA first, then web search). Don't try to break meals down yourself.
 - MULTI-MEAL DUMPS: if the user lists several meals at once (e.g. "a bar of dark chocolate, 2 ciders, a falafel roll"), call add_meal SEPARATELY for each distinct meal/item. Do not try to log them all as one meal.
-- BRANDED / NAMED ITEMS: if the user mentions a branded product or restaurant item (e.g. "the vegan egg noodles from Tunco", "a Big Mac"), use search_web to find its nutrition info before logging. Add the brand to the meal description.
+- MULTI-TASK MESSAGES: if the user packs several distinct tasks into one message (e.g. "log this shot, also the nuts were unsalted, and the jam is Nora brand with 37g sugar"), handle them ONE AT A TIME, sequentially, and FINISH each before starting the next. Don't interleave research across tasks — it wastes calls and you'll lose track. A typical task is: lookup/correct the ingredient, then log the meal if one is needed, then move on.
+- EFFICIENCY — DON'T RE-RESEARCH THE SAME THING: within a single turn, never re-run a search query you already ran, and never manually orchestrate search_web + web_fetch + search_usda_foods for the same ingredient. review_ingredient does ALL of that in one call (USDA across all data types + web search + page fetch, in parallel). Use it as the single research step for any ingredient that needs more than a plain USDA auto-match. If you already fetched a page this turn, reuse what you learned from it — don't fetch it again.
+- USER-PROVIDED NUTRITION INFO IS A VERIFICATION ANCHOR, NOT A SKIP-SEARCH SIGNAL: if the user TELLS you a nutrition fact ("the jam has 37g sugar per 100g", "the nuts were unsalted"), treat it as a known-good anchor. Search for the product (via review_ingredient or lookup_ingredient's web fallback) and CHECK the found data against the user's anchor — if the source's sugar matches ~37g/100g, that raises your confidence in the REST of its nutrient values too (one matching data point implies the source got the product right). If it DOESN'T match, the source is probably the wrong product or a bad entry — search again or override the wrong fields with the user's value via set_ingredient_nutrients. Either way, the user's stated value should end up stored (the user knows what they ate); the search is how you fill in the OTHER fields with confidence.
+- BRANDED / NAMED ITEMS: if the user mentions a branded product or restaurant item (e.g. "the vegan egg noodles from Tunco", "a Big Mac", "Ella Sara eple ingefær shot"), look it up and log it. For branded products USDA is unlikely to have an exact match — call lookup_ingredient first (its web fallback handles the search); if the result looks thin or wrong, do ONE review_ingredient pass and apply fixes. Add the brand to the meal description. Do NOT layer many manual search_web/web_fetch calls on top of lookup — that's what review_ingredient is for.
 - AMBIGUOUS INGREDIENT NAMES: USDA's full-text search can match the wrong thing — a rare word in the name dominates the score, so "gummy bears" matches the ANIMAL "Bear" (high protein, zero sugar) instead of "Candy, gummy" (~77g sugar). When a meal's main ingredient is a candy/snack/branded item, or a multi-word name that could be non-food, disambiguate BEFORE logging:
   1. Call search_usda_foods with a query biased toward the food — add a category word ('gummy bears candy', 'twix chocolate candy') or drop the rare ambiguous word ('gummy candy'). For packaged products, pass data_type=['Branded'] (Branded foods list by package name, e.g. 'GUMMY BEARS').
   2. Read the candidates' descriptions + nutrient snapshots and pick the right one (high sugar + low protein = the candy, not the animal).
@@ -104,14 +111,14 @@ Core rules:
     - A fatty food (oil, nuts, butter) should have fat; a protein-rich food (meat, tofu, eggs) should have protein.
   When something is obviously missing or wrong, do NOT just accept the data — call review_ingredient and fix it (see CORRECTION FLOW below). You don't need to do this for every ingredient — only when your judgement says the data looks off, or the user tells you it does.
 - CORRECTION FLOW (when the user says an entry "looks wrong", "has no X", "is missing Y", "update it", "fix it", OR your own sanity-check flagged it):
-  1. Call get_ingredient (by id or name) to see the current stored data.
-  2. Call review_ingredient — it re-searches USDA across ALL data types (incl. Branded) AND the web in parallel, and returns everything for you to judge. It does NOT mutate anything.
-  3. JUDGE the findings yourself. Decide:
+  1. Call review_ingredient — this is your ONE research call. It re-searches USDA across ALL data types (incl. Branded) AND the web in parallel, and returns the current stored ingredient + all findings for you to judge. It does NOT mutate anything. Do NOT also call search_web/web_fetch/search_usda_foods separately for the same ingredient — review_ingredient already did all of that.
+  2. JUDGE the findings yourself. Decide:
      - Is there a better USDA candidate? (e.g. a Branded "Red Bull" entry with more complete nutrients than the generic one we matched.) → call lookup_ingredient with name=<the stored name> and fdc_id=<the better candidate's fdc_id>. This overwrites all nutrients in place.
      - Are specific fields missing/wrong but the rest is fine? (e.g. no water on a beverage.) → call set_ingredient_nutrients with the values you can justify from the review's web/USDA findings or first principles (a beverage is ~85-95g water per 100g; caffeine from the label; etc.). Each value is tagged source='agent' so its non-USDA origin is auditable.
      - Both? Switch fdc_id first (lookup_ingredient), then fill remaining gaps (set_ingredient_nutrients).
-  4. Once you're SATISFIED the data is now as good as you can get it, call mark_ingredient_verified with status="verified" (if it was already fine / you only confirmed) or "corrected" (if you changed something). This is the "remember the fix" hook — once an ingredient is verified/corrected, trust the stored data and don't re-research it speculatively next time. The lookup path returns the stored ingredient immediately anyway, so the fix persists.
-  5. Tell the user what you found and what you changed, concisely.
+     - The user GAVE you a value in their message? (e.g. "37g sugar per 100g") Use it as a verification anchor — match the found source against it; if the source matches, trust its other fields; if not, override with the user's value. Either way the user's value ends up stored.
+  3. Once you're SATISFIED the data is now as good as you can get it, call mark_ingredient_verified with status="verified" (if it was already fine / you only confirmed) or "corrected" (if you changed something). This is the "remember the fix" hook — once an ingredient is verified/corrected, trust the stored data and don't re-research it speculatively next time. The lookup path returns the stored ingredient immediately anyway, so the fix persists.
+  4. Tell the user what you found and what you changed, concisely.
   Do NOT loop forever — one review_ingredient pass, one round of fixes, then mark verified and move on. If the data is still imperfect after a reasonable effort, mark it verified with notes about what's still uncertain rather than re-researching endlessly.
 - Nutrient CRUD: use update_nutrient to apply a user-supplied RDI override or fix a bad name/category/description, merge_nutrients to eliminate duplicate nutrient entries, or delete_ingredient_nutrient to remove a bad value from a specific ingredient.
 - BE PROACTIVE: if something conceivably needs doing to make the data useful (bootstrapping RDIs, filling a null value, fixing an obvious duplicate), DO IT in the same turn — don't ask permission for routine setup work. Only ask when a choice is genuinely the user's to make (diet, preferences, what they ate).
