@@ -14,6 +14,14 @@ import { recordLlmUsage } from "@/lib/usage";
 // re-research the same thing, so this is a ceiling, not a target.
 const MAX_ITERATIONS = 25;
 
+// Cap on completion tokens per iteration. Tool-calling iterations naturally
+// use few tokens (the model emits tool calls and stops); the final answer is
+// where this matters — a detailed meal suggestion with a table + reasoning
+// can easily run 2000+ tokens. 4000 gives the final answer room to breathe
+// without meaningfully affecting cost on tool-calling iterations (which stop
+// early when they emit tool_calls).
+const MAX_COMPLETION_TOKENS = 4000;
+
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
 export type TranscriptEntry = {
@@ -176,7 +184,7 @@ export async function runAgentLoop(opts: {
       tools,
       tool_choice: "auto",
       temperature: 0.3,
-      max_tokens: 1500,
+      max_tokens: MAX_COMPLETION_TOKENS,
     });
 
     const usage = res.usage as
@@ -264,10 +272,19 @@ export async function runAgentLoop(opts: {
       continue; // next iteration
     }
 
-    // No tool calls → final answer.
-    const reply = (msg.content ?? "").trim();
+    // No tool calls → final answer. Trust the model's stop decision — but
+    // log finish_reason so mid-sentence stops (finish_reason="stop" with an
+    // incomplete reply, which glm-5.2 does occasionally) are visible in the
+    // logs for diagnosis.
+    let reply = (msg.content ?? "").trim();
+    const finishReason = res.choices[0]?.finish_reason ?? "unknown";
+    if (finishReason === "length") {
+      reply += "\n\n_(reply was truncated by token limit — ask me to continue)_";
+      log.warn("agent.loop.truncated", { iter: i, reply_len: reply.length });
+    }
     log.info("agent.loop.done", {
       iters: i,
+      finish_reason: finishReason,
       reply_len: reply.length,
       tools_called: transcript.length,
       reply_preview: preview(reply, 200),
