@@ -50,8 +50,20 @@ export type NutrientSeedRow = {
   rdi_value_female: number | null;
   rdi_pct_kcal_min: number | null;
   rdi_pct_kcal_max: number | null;
-  rdi_source_url: string;
-  rdi_source_name: string;
+  rdi_source_url: string | null;
+  rdi_source_name: string | null;
+  // target: over 100% is fine/good — deficiency is the concern (vitamins,
+  // minerals, protein, fiber, essential fatty acids...).
+  // ceiling: over 100% is the concern — the FDA/DGA's own "choose foods
+  // lower in ___" list (saturated fat, sodium, added sugars) plus trans fat
+  // (no safe level at all) and cholesterol (still framed as a limit on the
+  // label). Everything else defaults to "target".
+  rdi_kind: "target" | "ceiling";
+  // Ceiling nutrients only: %RDI at which the bar is fully red. null = use
+  // the generic default (150) in NutritionBreakdown.tsx. One-time default
+  // per nutrient, same cost as every other seeded field here — not ongoing
+  // maintenance, just a number we pick once and the agent can revise later.
+  rdi_ceiling_hard_pct: number | null;
 };
 
 const FDA_DV_URL =
@@ -67,6 +79,25 @@ const IRON_SRC = "DRI Calculator chart (NASEM-sourced)";
 const WATER_URL = "https://www.cdc.gov/nchs/products/databriefs/db242.htm";
 const WATER_SRC = "CDC (citing NASEM/IOM 2004 Adequate Intake)";
 
+// Linoleic acid (omega-6, 18:2) — confirmed live via an FDA nutrient content
+// claim notification page, which directly quotes the NASEM/IOM Dietary
+// Reference Intakes report's AI: "17 and 12 g/d for men and women 19 through
+// 50 years of age, respectively."
+const LA_URL =
+  "https://www.fda.gov/food/nutrition-food-labeling-and-critical-foods/nutrient-content-claims-notification-foods-and-dietary-supplements-containing-linoleic-acid";
+const LA_SRC = "FDA nutrient content claim notification (citing NASEM/IOM Dietary Reference Intakes)";
+
+// Alpha-linolenic acid (omega-3, 18:3) — confirmed live via the Federal
+// Register proposed rule on omega-3 nutrient content claims, which quotes
+// the IOM Final Report verbatim: "The AI for [ALA] is 1.6 and 1.1 g/day for
+// men and women, respectively." Same document explicitly states the IOM
+// Final Report does NOT establish an AI/RDA/UL for EPA or DHA — which is why
+// those two (and every other individual fatty acid below) are deliberately
+// left without a seeded RDI: there is no primary source to cite.
+const ALA_URL =
+  "https://www.federalregister.gov/documents/2007/11/27/E7-22991/food-labeling-nutrient-content-claims-alpha-linolenic-acid-eicosapentaenoic-acid-and-docosahexaenoic";
+const ALA_SRC = "FDA Federal Register notice (citing NASEM/IOM Dietary Reference Intakes)";
+
 function flat(
   slug: string,
   name: string,
@@ -74,6 +105,8 @@ function flat(
   category: NutrientSeedRow["category"],
   description: string,
   rdi_value: number,
+  rdi_kind: NutrientSeedRow["rdi_kind"] = "target",
+  rdi_ceiling_hard_pct: number | null = null,
 ): NutrientSeedRow {
   return {
     slug,
@@ -89,6 +122,8 @@ function flat(
     rdi_pct_kcal_max: null,
     rdi_source_url: FDA_DV_URL,
     rdi_source_name: FDA_DV,
+    rdi_kind,
+    rdi_ceiling_hard_pct,
   };
 }
 
@@ -111,6 +146,8 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_pct_kcal_max: 65,
     rdi_source_url: AMDR_URL,
     rdi_source_name: AMDR_SRC,
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
   },
   {
     slug: "fat",
@@ -126,6 +163,8 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_pct_kcal_max: 35,
     rdi_source_url: AMDR_URL,
     rdi_source_name: AMDR_SRC,
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
   },
   {
     slug: "protein",
@@ -141,8 +180,50 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_pct_kcal_max: 35,
     rdi_source_url: AMDR_URL,
     rdi_source_name: AMDR_SRC,
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
   },
   flat("fiber", "Fiber", "g", "macro", "Indigestible carbs — gut health, fullness, blood sugar.", 28),
+  // Total sugars (natural + added) deliberately has NO seeded RDI, and this
+  // isn't just "no number exists yet" — it's that the number would be
+  // actively misleading. Unlike sodium/satfat/trans fat (where less is
+  // unambiguously better regardless of source), total sugar's health impact
+  // depends entirely on WHERE it came from: fiber/water/micronutrients in
+  // whole fruit and dairy slow absorption and make that sugar fine (even
+  // protective per the 2026 AHA Dietary Guidance) — it's isolated sugar
+  // (soda, candy, fruit juice without the fruit) that's the actual concern.
+  // That's precisely why FDA/DGA split out Added Sugars as its own tracked
+  // line (below) instead of capping total sugar. Forcing a "less is better"
+  // bar onto this number — tried and reverted this session — would flag a
+  // banana the same as candy. Added Sugars is the metric that means
+  // something; this row exists only so rdi_kind stays correct if the agent
+  // ever force-looks-up a number anyway.
+  {
+    slug: "sugars",
+    name: "Sugars",
+    unit: "g",
+    category: "macro",
+    description: "Simple carbs, natural + added combined. No progress bar on purpose: whole-fruit/dairy sugar isn't something to minimize the way added sugar is, and this total can't tell the two apart. Track Added Sugars (below) instead — that's the number with a real ceiling.",
+    rdi_value: null,
+    rdi_per_kg_value: null,
+    rdi_value_male: null,
+    rdi_value_female: null,
+    rdi_pct_kcal_min: null,
+    rdi_pct_kcal_max: null,
+    rdi_source_url: null,
+    rdi_source_name: null,
+    rdi_kind: "ceiling",
+    rdi_ceiling_hard_pct: null,
+  },
+  flat(
+    "added_sugars",
+    "Added sugars",
+    "g",
+    "other",
+    "Sugars added during processing/prep — excludes natural sugars in fruit, dairy, etc. This is a ceiling, not a target: lower is better.",
+    50,
+    "ceiling",
+  ),
 
   // ---- iron: the one mineral where flat-DV-for-everyone is badly wrong
   // (DV uses the higher, female, RDA — a man using it overstates his
@@ -161,6 +242,8 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_pct_kcal_max: null,
     rdi_source_url: IRON_URL,
     rdi_source_name: IRON_SRC,
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
   },
 
   // Total water (food + beverages) — NASEM/IOM 2004 Adequate Intake,
@@ -182,12 +265,14 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_pct_kcal_max: null,
     rdi_source_url: WATER_URL,
     rdi_source_name: WATER_SRC,
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
   },
 
   // ---- everything else: flat unisex DV, straight from the FDA table.
   // Good general-adult defaults; agent can reevaluate for a gendered split
   // on request (now cheap thanks to batch extraction).
-  flat("sodium", "Sodium", "mg", "mineral", "Salt — regulates fluids, blood pressure.", 2300),
+  flat("sodium", "Sodium", "mg", "mineral", "Salt — regulates fluids, blood pressure.", 2300, "ceiling"),
   flat("calcium", "Calcium", "mg", "mineral", "Bones, teeth, muscle function.", 1300),
   flat("magnesium", "Magnesium", "mg", "mineral", "Muscle + nerve function, energy production.", 420),
   flat("potassium", "Potassium", "mg", "mineral", "Fluid balance, heart rhythm, muscle contractions.", 4700),
@@ -215,6 +300,74 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
   flat("choline", "Choline", "mg", "other", "Brain/nervous system, liver function.", 550),
   flat("pantothenic_acid", "Pantothenic acid (B5)", "mg", "vitamin", "Energy metabolism, hormone synthesis.", 5),
   flat("biotin", "Biotin", "µg", "vitamin", "Metabolism of fats, carbs, and protein.", 30),
-  flat("cholesterol", "Cholesterol", "mg", "other", "Waxy substance — dietary cholesterol impacts blood cholesterol.", 300),
-  flat("sfa_total", "Saturated fat", "g", "other", "Solid fats — raise LDL cholesterol.", 20),
+  // 200, not the 150 default: current Dietary Guidelines dropped the strict
+  // numeric cholesterol limit (weaker evidence for direct dietary harm than
+  // satfat/sodium/added sugar) — still worth watching, less urgent to redden.
+  flat("cholesterol", "Cholesterol", "mg", "other", "Waxy substance — dietary cholesterol impacts blood cholesterol.", 300, "ceiling", 200),
+  flat("sfa_total", "Saturated fat", "g", "other", "Solid fats — raise LDL cholesterol.", 20, "ceiling"),
+
+  // Trans fat has NO numeric RDI anywhere (not on the FDA DV table, no
+  // NASEM DRI — see nutrients.ts) but it's unambiguously a "minimize this"
+  // nutrient (2015 FDA ruling: no safe level). Seeded with rdi_value: null
+  // purely so rdi_kind syncs correctly once a row exists — see
+  // seedNutrients() in db.ts for why this needs to be an explicit row.
+  {
+    slug: "trans_fat",
+    name: "Trans fat",
+    unit: "g",
+    category: "other",
+    description: "Raises LDL, lowers HDL — no safe level established; keep as close to zero as possible.",
+    rdi_value: null,
+    rdi_per_kg_value: null,
+    rdi_value_male: null,
+    rdi_value_female: null,
+    rdi_pct_kcal_min: null,
+    rdi_pct_kcal_max: null,
+    rdi_source_url: null,
+    rdi_source_name: null,
+    rdi_kind: "ceiling",
+    // 110, not the 150 default: no safe level exists at all for trans fat,
+    // so even modest overage should read as urgent, not a slow gradient.
+    rdi_ceiling_hard_pct: 110,
+  },
+
+  // ---- the two essential fatty acids with a real NASEM/IOM Adequate
+  // Intake, verified live this session (see LA_URL/ALA_URL above). Everyone
+  // else in the fat breakdown (mufa_total, pufa_total, and every other
+  // individual acid mapped in nutrients.ts) has no established DRI —
+  // deliberately left unseeded rather than guessing.
+  {
+    slug: "pufa_18_2",
+    name: "Polyunsaturated fat 18:2 (linoleic acid)",
+    unit: "g",
+    category: "other",
+    description: "Essential omega-6 fat — vegetable oils, nuts, seeds.",
+    rdi_value: 14.5, // midpoint fallback when gender unset
+    rdi_per_kg_value: null,
+    rdi_value_male: 17,
+    rdi_value_female: 12,
+    rdi_pct_kcal_min: null,
+    rdi_pct_kcal_max: null,
+    rdi_source_url: LA_URL,
+    rdi_source_name: LA_SRC,
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
+  },
+  {
+    slug: "pufa_18_3",
+    name: "Polyunsaturated fat 18:3 (alpha-linolenic acid)",
+    unit: "g",
+    category: "other",
+    description: "Essential omega-3 fat — flaxseed, walnuts, canola oil.",
+    rdi_value: 1.35, // midpoint fallback when gender unset
+    rdi_per_kg_value: null,
+    rdi_value_male: 1.6,
+    rdi_value_female: 1.1,
+    rdi_pct_kcal_min: null,
+    rdi_pct_kcal_max: null,
+    rdi_source_url: ALA_URL,
+    rdi_source_name: ALA_SRC,
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
+  },
 ];

@@ -7,13 +7,18 @@ import { cn } from "@/lib/utils";
 export function InfoButton({
   label,
   description,
+  detail,
   className,
 }: {
   label: string;
   description?: string | null;
+  // Extra one-time-read note (e.g. "RDI scaled to your weight: ...") shown
+  // as a second, more muted line below the description — moved here out of
+  // the row itself so the nutrient list stays compact/glanceable.
+  detail?: string | null;
   className?: string;
 }) {
-  if (!description) return null;
+  if (!description && !detail) return null;
   return (
     <Popover>
       <PopoverTrigger
@@ -32,7 +37,10 @@ export function InfoButton({
         align="start"
       >
         <p className="font-medium mb-1">{label}</p>
-        <p className="text-muted-foreground">{description}</p>
+        {description && <p className="text-muted-foreground">{description}</p>}
+        {detail && (
+          <p className="text-muted-foreground text-xs mt-1.5 opacity-80">{detail}</p>
+        )}
       </PopoverContent>
     </Popover>
   );

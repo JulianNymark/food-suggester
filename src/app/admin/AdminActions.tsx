@@ -25,6 +25,7 @@ export default function AdminActions({
   const [newP, setNewP] = useState("");
   const [newAdmin, setNewAdmin] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [pwDrafts, setPwDrafts] = useState<Record<number, string>>({});
 
   async function toggleReg() {
     const next = !regOpen;
@@ -80,6 +81,27 @@ export default function AdminActions({
     else {
       const b = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
       setMsg(b?.error?.message ?? "Failed.");
+    }
+  }
+
+  async function setPassword(id: number) {
+    const password = pwDrafts[id] ?? "";
+    if (password.length < 4) {
+      setMsg("Password must be at least 4 characters.");
+      return;
+    }
+    const res = await fetch(`/api/admin/users/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    if (res.ok) {
+      setPwDrafts((d) => ({ ...d, [id]: "" }));
+      setMsg(null);
+      router.refresh();
+    } else {
+      const b = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+      setMsg(b?.error?.message ?? "Failed to set password.");
     }
   }
 
@@ -163,12 +185,24 @@ export default function AdminActions({
                 <td style={{ padding: 6 }}>{u.username}</td>
                 <td style={{ padding: 6 }}>{u.is_admin ? "admin" : "user"}</td>
                 <td style={{ padding: 6 }}>{u.created_at}</td>
-                <td style={{ padding: 6, display: "flex", gap: 8 }}>
+                <td style={{ padding: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <button
                     onClick={() => setAdmin(u.id, !u.is_admin)}
                     disabled={u.id === meId}
                   >
                     {u.is_admin ? "Demote" : "Promote"}
+                  </button>
+                  <input
+                    type="password"
+                    placeholder="new password"
+                    value={pwDrafts[u.id] ?? ""}
+                    onChange={(e) =>
+                      setPwDrafts((d) => ({ ...d, [u.id]: e.target.value }))
+                    }
+                    style={{ width: 110 }}
+                  />
+                  <button onClick={() => setPassword(u.id)}>
+                    Set password
                   </button>
                   <button
                     onClick={() => delUser(u.id, u.username)}

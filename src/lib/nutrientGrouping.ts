@@ -27,6 +27,18 @@ function fatRank(name: string): number {
   return 6; // unrecognized fat-family member — still grouped, sorted last
 }
 
+// The 6 "headline" fat-family lines (exact name match) vs. every individual
+// fatty acid breakdown (e.g. "Saturated fat 16:0 (palmitic acid)"). Used to
+// show the headline lines inline and tuck the individual acids behind a
+// details/summary — most of them have no established RDI of their own (only
+// the family total does), so a flat list is mostly "unknown" noise.
+const FAT_TOTAL_RE =
+  /^(total fat|saturated fat|monounsaturated fat|polyunsaturated fat|trans fat|cholesterol)$/i;
+
+export function isFatTotalLine(name: string): boolean {
+  return FAT_TOTAL_RE.test(name.trim());
+}
+
 export function nutrientGroup(n: NutrientLike): NutrientGroup {
   if (n.category === "macro") return "macro";
   if (FAT_FAMILY_RE.test(n.name)) return "fat";

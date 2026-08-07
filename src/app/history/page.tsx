@@ -4,7 +4,6 @@ import { getUser } from "@/lib/auth";
 import { listMeals, mealNutrition, nutritionByDayRange, nutritionSummary } from "@/lib/meals";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
-import { nutrientGroup } from "@/lib/nutrientGrouping";
 import { HistoryCharts } from "./HistoryCharts";
 import Link from "next/link";
 import { MealActions } from "./MealActions";
@@ -80,8 +79,6 @@ export default async function HistoryPage() {
       ) : (
         meals.map((m) => {
           const nutrition = mealNutrition(me.id, m.id, prefs);
-          const macros = nutrition.filter((n) => nutrientGroup(n) === "macro");
-          const rest = nutrition.filter((n) => nutrientGroup(n) !== "macro");
           return (
             <section className="card" key={m.id} style={{ marginTop: "0.75rem", padding: "1.25rem" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
@@ -101,10 +98,10 @@ export default async function HistoryPage() {
 
               {m.notes && <p className="muted" style={{ marginTop: 4, fontSize: "0.85rem" }}>{m.notes}</p>}
 
-              {macros.length > 0 && (
+              {nutrition.length > 0 && (
                 <div style={{ marginTop: 10 }}>
                   <NutritionBreakdown
-                    nutrients={macros}
+                    nutrients={nutrition}
                     nutrientMeta={nutrientMeta}
                     weightKg={prefs.weight_kg}
                     tdeeKcal={tdeeKcal}
@@ -131,21 +128,6 @@ export default async function HistoryPage() {
                   ))}
                 </ul>
               </details>
-
-              {rest.length > 0 && (
-                <details style={{ marginTop: 6 }}>
-                  <summary className="muted" style={{ cursor: "pointer", fontSize: "0.85rem" }}>
-                    {rest.length} more nutrient{rest.length === 1 ? "" : "s"}
-                  </summary>
-                  <div style={{ marginTop: 6 }}>
-                    <NutritionBreakdown
-                      nutrients={rest}
-                      nutrientMeta={nutrientMeta}
-                      weightKg={prefs.weight_kg}
-                    />
-                  </div>
-                </details>
-              )}
             </section>
           );
         })

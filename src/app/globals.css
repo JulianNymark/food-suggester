@@ -10,6 +10,7 @@
   --primary-foreground: oklch(0.99 0 0);
   --accent: oklch(0.65 0.15 145);
   --warning: oklch(0.7 0.15 65);
+  --danger: oklch(0.55 0.2 25);
   --radius: 0.5rem;
   /* shadcn-style aliases so Radix-based components (popover, tooltip) that
      use bg-popover / text-muted-foreground etc. actually resolve to
@@ -49,7 +50,13 @@
   body {
     background: var(--background);
     color: var(--foreground);
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-family:
+      ui-sans-serif,
+      system-ui,
+      -apple-system,
+      "Segoe UI",
+      Roboto,
+      sans-serif;
     line-height: 1.6;
   }
 
@@ -80,7 +87,9 @@
     border-radius: 8px;
     padding: 6px 14px;
     font: inherit;
-    transition: border-color 0.15s, background 0.15s;
+    transition:
+      border-color 0.15s,
+      background 0.15s;
   }
   button:hover:enabled {
     border-color: var(--primary);
@@ -96,7 +105,9 @@
     padding: 10px 12px;
     font: inherit;
     background: var(--card);
-    transition: border-color 0.15s, box-shadow 0.15s;
+    transition:
+      border-color 0.15s,
+      box-shadow 0.15s;
   }
   input:focus,
   textarea:focus {
@@ -117,11 +128,20 @@
     border-radius: 6px;
   }
   progress::-webkit-progress-value {
-    background: var(--primary);
+    /* --progress-fill is set inline per-row (see NutritionBreakdown) —
+       an OKLCH color-mix() gradient for "ceiling" nutrients (sodium,
+       saturated fat, added sugars...) that shifts green→red the further
+       over 100% they go. Unset (default) for "target" nutrients, where
+       going over is fine/good and the bar just stays green. */
+    background: var(--progress-fill, var(--primary));
     border-radius: 6px;
   }
-  progress.over::-webkit-progress-value {
-    background: var(--warning);
+  /* Firefox/other engines expose the filled track differently. */
+  progress {
+    color: var(--progress-fill, var(--primary));
+  }
+  progress::-moz-progress-bar {
+    background: var(--progress-fill, var(--primary));
   }
 }
 
@@ -165,23 +185,103 @@
   border-radius: 12px;
   padding: 1.75rem;
 }
-.card h1 { margin-bottom: 0.5rem; }
-.card h2 { margin-bottom: 0.75rem; }
-.card > p { margin-top: 0.25rem; }
+.card h1 {
+  margin-bottom: 0.5rem;
+}
+.card h2 {
+  margin-bottom: 0.75rem;
+}
+.card > p {
+  margin-top: 0.25rem;
+}
 .muted {
   color: var(--muted);
 }
+/* Nutrient row: 3-column grid — name | bar (or unbounded note) | amount+%.
+   Cuts row height roughly in half vs. the old stacked label+bar+detail-line
+   layout; the AMDR%/per-kg scaling notes that used to sit as a 3rd line
+   under the bar now live in the info popover instead (see InfoButton).
+
+   Name/amount columns are FIXED widths, not fr/auto — each .nutri-row is
+   its own independent grid (they're separate sibling divs, not rows of one
+   shared grid), so a content-sized ("auto") column computes a different
+   width per row depending on that row's own text, which pushes the middle
+   bar column's start/end out of alignment row to row. Fixed widths on the
+   outer columns make the middle column resolve to the exact same width on
+   every row (all rows share the same container width), which is what
+   actually lines the bars up. Name overflow is caught by the ellipsis on
+   .nutri-name; the full name is always still available via the info icon. */
 .nutri-row {
-  margin-bottom: 0.75rem;
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) 120px;
+  align-items: center;
+  column-gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
 }
-.nutri-label {
+.nutri-row:last-child {
+  border-bottom: none;
+}
+.nutri-row--compact {
+  grid-template-columns: 112px minmax(0, 1fr) 120px;
+  padding: 4px 0;
+}
+.nutri-name {
   display: flex;
-  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
   font-size: 0.9rem;
-  margin-bottom: 0.2rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.nutri-label .pct {
+.nutri-row--compact .nutri-name {
+  font-size: 0.82rem;
+}
+.nutri-bar-cell {
+  min-width: 0;
+}
+.nutri-amount {
+  font-size: 0.85rem;
   color: var(--muted);
+  white-space: nowrap;
+  text-align: right;
+}
+.nutri-row--compact .nutri-amount {
+  font-size: 0.78rem;
+}
+.nutri-amount strong {
+  color: var(--foreground);
+  font-weight: 500;
+}
+/* "Unbounded" metrics (e.g. total Sugars) — no official ceiling/target, so
+   no bar, no %. A short muted note sits where the bar would be, at the same
+   vertical rhythm as every other row, instead of an awkward blank gap or a
+   fake bar implying a target that doesn't exist. Full reasoning is in the
+   info popover on the name. */
+.nutri-unbounded {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-style: italic;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Section headers for nutrient groups (Macronutrients, Fat breakdown,
+   Vitamins, Minerals, Other) — same look wherever a nutrient list is
+   grouped: the /nutrients reference page and the compact breakdowns on
+   home/history/ingredient pages. */
+.nutrient-group-header {
+  font-size: 1.15rem;
+  font-weight: 700;
+  margin-top: 1.75rem;
+  margin-bottom: 0.85rem;
+  color: var(--foreground);
+}
+.nutrient-group-header:first-child {
+  margin-top: 0;
 }
 .link-btn {
   background: none;

@@ -20,7 +20,8 @@ const USDA_TO_SLUG: Record<string, NutrientMeta> = {
   "1005": { slug: "carbohydrate", name: "Carbohydrate", unit: "g", category: "macro", description: "Your body's main energy source — sugars, starches, fiber." },
   "1003": { slug: "protein", name: "Protein", unit: "g", category: "macro", description: "Builds and repairs muscle, tissue, enzymes." },
   "1079": { slug: "fiber", name: "Fiber", unit: "g", category: "macro", description: "Indigestible carbs — gut health, fullness, blood sugar." },
-  "2000": { slug: "sugars", name: "Sugars", unit: "g", category: "macro", description: "Simple carbs (natural + added)." },
+  "2000": { slug: "sugars", name: "Sugars", unit: "g", category: "macro", description: "Simple carbs, natural + added combined. No official Daily Value exists for this total — the FDA only sets a ceiling for Added Sugars (see below), since natural sugars in whole fruit/dairy aren't capped." },
+  "1235": { slug: "added_sugars", name: "Added sugars", unit: "g", category: "other", description: "Sugars added during processing/prep — excludes natural sugars in fruit, dairy, etc. This is a ceiling: lower is better." },
   "1093": { slug: "sodium", name: "Sodium", unit: "mg", category: "mineral", description: "Salt — regulates fluids, blood pressure." },
   "1087": { slug: "calcium", name: "Calcium", unit: "mg", category: "mineral", description: "Bones, teeth, muscle function." },
   "1089": { slug: "iron", name: "Iron", unit: "mg", category: "mineral", description: "Carries oxygen in blood; prevents anemia." },
@@ -50,10 +51,42 @@ const USDA_TO_SLUG: Record<string, NutrientMeta> = {
   "1102": { slug: "chromium", name: "Chromium", unit: "µg", category: "mineral", description: "Insulin sensitivity, blood sugar." },
   // Fatty acid breakdowns
   "1258": { slug: "sfa_total", name: "Saturated fat", unit: "g", category: "other", description: "Solid fats — raise LDL cholesterol." },
-  "1292": { slug: "mufa_total", name: "Monounsaturated fat", unit: "g", category: "other", description: "Healthy fats — olive oil, avocado, nuts." },
-  "1293": { slug: "pufa_total", name: "Polyunsaturated fat", unit: "g", category: "other", description: "Essential fats — omega-3 & omega-6." },
+  "1292": { slug: "mufa_total", name: "Monounsaturated fat", unit: "g", category: "other", description: "Healthy fats — olive oil, avocado, nuts. No separate Daily Value (tracked as part of Total fat's AMDR)." },
+  "1293": { slug: "pufa_total", name: "Polyunsaturated fat", unit: "g", category: "other", description: "Essential fats — omega-3 & omega-6. No separate Daily Value (tracked as part of Total fat's AMDR), though two of its components below (linoleic, alpha-linolenic acid) have their own targets." },
+  "1257": { slug: "trans_fat", name: "Trans fat", unit: "g", category: "other", description: "Raises LDL, lowers HDL — no safe level established (not on the FDA Daily Value table); keep as close to zero as possible." },
   "601": { slug: "cholesterol", name: "Cholesterol", unit: "mg", category: "other", description: "Waxy substance — dietary cholesterol impacts blood cholesterol." },
   "1057": { slug: "water", name: "Water", unit: "g", category: "other", description: "Moisture content of the food." },
+  // Individual saturated fatty acids — no individual DRI exists for any of
+  // these; only the SFA total (above) has a Daily Value. Kept for ingredient
+  // label completeness / curious users, not as targets.
+  "1259": { slug: "sfa_4_0", name: "Saturated fat 4:0 (butyric acid)", unit: "g", category: "other", description: "Short-chain saturated fat — dairy fat." },
+  "1260": { slug: "sfa_6_0", name: "Saturated fat 6:0 (caproic acid)", unit: "g", category: "other", description: "Short-chain saturated fat — dairy, coconut, palm kernel oil." },
+  "1261": { slug: "sfa_8_0", name: "Saturated fat 8:0 (caprylic acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut, palm kernel oil." },
+  "1262": { slug: "sfa_10_0", name: "Saturated fat 10:0 (capric acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut, palm kernel oil, dairy." },
+  "1263": { slug: "sfa_12_0", name: "Saturated fat 12:0 (lauric acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut oil, palm kernel oil." },
+  "1264": { slug: "sfa_14_0", name: "Saturated fat 14:0 (myristic acid)", unit: "g", category: "other", description: "Saturated fat — dairy, coconut, palm oil." },
+  "1265": { slug: "sfa_16_0", name: "Saturated fat 16:0 (palmitic acid)", unit: "g", category: "other", description: "The most common dietary saturated fat — palm oil, meat, dairy." },
+  "1266": { slug: "sfa_18_0", name: "Saturated fat 18:0 (stearic acid)", unit: "g", category: "other", description: "Saturated fat — cocoa butter, meat, dairy; largely neutral effect on LDL." },
+  // Individual monounsaturated fatty acids — no individual DRI exists for
+  // any of these either; only the MUFA total (above) is tracked, and it has
+  // no Daily Value of its own (see note above).
+  "1275": { slug: "mufa_16_1", name: "Monounsaturated fat 16:1 (palmitoleic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in fish oils, macadamia, sea buckthorn." },
+  "1268": { slug: "mufa_18_1", name: "Monounsaturated fat 18:1 (oleic acid)", unit: "g", category: "other", description: "The main monounsaturated fat in olive oil, avocado, nuts." },
+  "1277": { slug: "mufa_20_1", name: "Monounsaturated fat 20:1 (gadoleic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in fish oils and some seed oils." },
+  "1279": { slug: "mufa_22_1", name: "Monounsaturated fat 22:1 (erucic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in mustard/rapeseed oil; regulated in food due to toxicity at high intake." },
+  // Individual polyunsaturated fatty acids. Two of these ARE essential with
+  // an established NASEM/IOM Adequate Intake (linoleic acid, alpha-linolenic
+  // acid) — seeded with real RDI values in nutrientSeed.ts. The rest
+  // (stearidonic, arachidonic, EPA, DPA, DHA) have NO established DRI in the
+  // US — the IOM Final Report explicitly declines to set one for EPA/DHA —
+  // so they're intentionally left without a target.
+  "1269": { slug: "pufa_18_2", name: "Polyunsaturated fat 18:2 (linoleic acid)", unit: "g", category: "other", description: "Essential omega-6 fat — vegetable oils, nuts, seeds." },
+  "1270": { slug: "pufa_18_3", name: "Polyunsaturated fat 18:3 (alpha-linolenic acid)", unit: "g", category: "other", description: "Essential omega-3 fat — flaxseed, walnuts, canola oil." },
+  "1276": { slug: "pufa_18_4", name: "Polyunsaturated fat 18:4 (stearidonic acid)", unit: "g", category: "other", description: "Omega-3 fat found in some seed oils and fish." },
+  "1271": { slug: "pufa_20_4", name: "Polyunsaturated fat 20:4 (arachidonic acid)", unit: "g", category: "other", description: "Omega-6 fat found in meat, eggs, poultry." },
+  "1278": { slug: "pufa_20_5_epa", name: "Polyunsaturated fat 20:5 n-3 (EPA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — fatty fish, fish oil." },
+  "1280": { slug: "pufa_22_5_dpa", name: "Polyunsaturated fat 22:5 n-3 (DPA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — intermediate between EPA and DHA." },
+  "1272": { slug: "pufa_22_6_dha", name: "Polyunsaturated fat 22:6 n-3 (DHA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — fatty fish; critical structural fat in brain/eye tissue." },
   // Folate variants
   "1177": { slug: "folate_food", name: "Folate (food)", unit: "µg", category: "vitamin", description: "Naturally occurring folate in food." },
   "1178": { slug: "folate_dfe", name: "Folate (DFE)", unit: "µg", category: "vitamin", description: "Dietary Folate Equivalents — natural + synthetic combined." },

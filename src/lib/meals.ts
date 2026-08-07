@@ -41,6 +41,8 @@ export type NutrientTotal = {
   rdi_per_kg_value: number | null; // raw g/kg-bodyweight coefficient, present when rdi_value was scaled that way
   rdi_pct_kcal_min: number | null; // AMDR low bound (% of calories), present when rdi_value was scaled from TDEE
   rdi_pct_kcal_max: number | null; // AMDR high bound (% of calories)
+  rdi_kind: "target" | "ceiling"; // target: over 100% is fine/good. ceiling: over 100% is the concern (color the bar toward red).
+  rdi_ceiling_hard_pct: number | null; // ceiling only: %RDI for a fully-red bar. null = generic default.
   pct: number | null; // null when RDI unknown
 };
 
@@ -336,7 +338,9 @@ const RDI_COLUMNS = `n.rdi_value AS rdi_value,
               n.rdi_value_male AS rdi_value_male,
               n.rdi_value_female AS rdi_value_female,
               n.rdi_pct_kcal_min AS rdi_pct_kcal_min,
-              n.rdi_pct_kcal_max AS rdi_pct_kcal_max`;
+              n.rdi_pct_kcal_max AS rdi_pct_kcal_max,
+              n.rdi_kind AS rdi_kind,
+              n.rdi_ceiling_hard_pct AS rdi_ceiling_hard_pct`;
 
 export type RdiRow = {
   slug: string;
@@ -346,6 +350,8 @@ export type RdiRow = {
   rdi_value_female: number | null;
   rdi_pct_kcal_min: number | null;
   rdi_pct_kcal_max: number | null;
+  rdi_kind: "target" | "ceiling";
+  rdi_ceiling_hard_pct: number | null;
 };
 
 // Macros whose DRI is expressed as a % of daily calories (AMDR) rather than
@@ -427,6 +433,8 @@ export function nutritionSummary(
       rdi_per_kg_value: r.rdi_per_kg_value,
       rdi_pct_kcal_min: r.rdi_pct_kcal_min,
       rdi_pct_kcal_max: r.rdi_pct_kcal_max,
+      rdi_kind: r.rdi_kind ?? "target",
+      rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
@@ -514,6 +522,8 @@ export function mealNutrition(
       rdi_per_kg_value: r.rdi_per_kg_value,
       rdi_pct_kcal_min: r.rdi_pct_kcal_min,
       rdi_pct_kcal_max: r.rdi_pct_kcal_max,
+      rdi_kind: r.rdi_kind ?? "target",
+      rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
@@ -531,6 +541,8 @@ export type DayNutrition = {
     category: string | null;
     amount: number;
     rdi: number | null;
+    rdi_kind: "target" | "ceiling";
+    rdi_ceiling_hard_pct: number | null;
     pct: number | null;
   }[];
 };
@@ -587,6 +599,8 @@ export function nutritionByDayRange(
       category: r.category,
       amount: Math.round(r.amount * 1000) / 1000,
       rdi,
+      rdi_kind: r.rdi_kind ?? "target",
+      rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     });
   }

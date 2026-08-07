@@ -553,6 +553,8 @@ const update_nutrient = asTool(
       rdi_value_female: { type: "number", description: "Female-specific daily RDI." },
       rdi_pct_kcal_min: { type: "number", description: "AMDR low bound, % of daily calories (carb/fat/protein only), e.g. 45 for carbohydrate." },
       rdi_pct_kcal_max: { type: "number", description: "AMDR high bound, % of daily calories, e.g. 65 for carbohydrate." },
+      rdi_kind: { type: "string", enum: ["target", "ceiling"], description: "target: over 100% is fine/good (vitamins, protein...). ceiling: over 100% is the concern (sodium, saturated fat...) — colors the progress bar toward red." },
+      rdi_ceiling_hard_pct: { type: "number", description: "Ceiling nutrients only: %RDI at which the progress bar is fully red (default 150 if unset). Lower = redden faster (e.g. trans fat: 110, no safe level). Higher = more lenient (e.g. cholesterol: 200, weaker evidence for strict harm)." },
     },
     required: ["slug"],
     additionalProperties: false,
@@ -575,6 +577,8 @@ const update_nutrient = asTool(
       ["rdi_value_female", typeof args.rdi_value_female === "number" ? args.rdi_value_female : undefined],
       ["rdi_pct_kcal_min", typeof args.rdi_pct_kcal_min === "number" ? args.rdi_pct_kcal_min : undefined],
       ["rdi_pct_kcal_max", typeof args.rdi_pct_kcal_max === "number" ? args.rdi_pct_kcal_max : undefined],
+      ["rdi_kind", args.rdi_kind === "target" || args.rdi_kind === "ceiling" ? args.rdi_kind : undefined],
+      ["rdi_ceiling_hard_pct", typeof args.rdi_ceiling_hard_pct === "number" ? args.rdi_ceiling_hard_pct : undefined],
     ];
     for (const [col, val] of fields) {
       if (val !== undefined) {
@@ -588,7 +592,7 @@ const update_nutrient = asTool(
     const row = db
       .prepare(
         `SELECT slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
-                rdi_pct_kcal_min, rdi_pct_kcal_max, rdi_source_url, rdi_source_name
+                rdi_pct_kcal_min, rdi_pct_kcal_max, rdi_kind, rdi_ceiling_hard_pct, rdi_source_url, rdi_source_name
          FROM nutrients WHERE slug = ?`,
       )
       .get(slug);

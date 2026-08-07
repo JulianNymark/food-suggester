@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS nutrients (
   rdi_source_url  TEXT,
   rdi_source_name TEXT,
   rdi_fetched_at  TEXT,
+  rdi_kind        TEXT NOT NULL DEFAULT 'target', -- target|ceiling — over 100% is fine/good (target: vitamins, protein, fiber...) vs something to minimize (ceiling: sodium, saturated fat, added sugars, trans fat, cholesterol)
+  rdi_ceiling_hard_pct REAL,                     -- ceiling nutrients only: %RDI at which the progress bar is fully red. NULL = generic default (150) in code. Per-nutrient override — e.g. trans fat should redden fast (no safe level), cholesterol/approximated-sugar can be more lenient. One-time seed default, agent-adjustable via update_nutrient.
   notes           TEXT,
   created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -170,6 +172,12 @@ function migrate(db: Database.Database) {
   if (!nutrientHas.has("rdi_pct_kcal_max")) {
     db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_pct_kcal_max REAL`);
   }
+  if (!nutrientHas.has("rdi_kind")) {
+    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_kind TEXT NOT NULL DEFAULT 'target'`);
+  }
+  if (!nutrientHas.has("rdi_ceiling_hard_pct")) {
+    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_ceiling_hard_pct REAL`);
+  }
 
   const prefCols = db
     .prepare(`PRAGMA table_info(preferences)`)
@@ -255,6 +263,20 @@ export function seedNutrients(db: Database.Database) {
        description = COALESCE(nutrients.description, excluded.description)
      WHERE nutrients.rdi_value IS NULL`,
   );
+  // rdi_kind (target vs ceiling) is our own internal classification, never
+  // agent- or user-edited — safe to always resync from the seed truth, even
+  // for rows whose rdi_value is already set (unlike the RDI columns above,
+  // which only ever backfill a genuine gap).
+  const syncKind = db.prepare(
+    `UPDATE nutrients SET rdi_kind = ? WHERE slug = ? AND rdi_kind IS NOT ?`,
+  );
+  // rdi_ceiling_hard_pct IS agent-adjustable (e.g. "make sodium's bar redden
+  // sooner") — same backfill-a-genuine-gap-only rule as rdi_value: only sets
+  // it when the row doesn't have one yet, never overwrites a value someone
+  // deliberately changed.
+  const syncHardPct = db.prepare(
+    `UPDATE nutrients SET rdi_ceiling_hard_pct = ? WHERE slug = ? AND rdi_ceiling_hard_pct IS NULL AND ? IS NOT NULL`,
+  );
   const insertMany = db.transaction((rows: typeof NUTRIENT_SEED) => {
     for (const n of rows) {
       insert.run(
@@ -273,6 +295,8 @@ export function seedNutrients(db: Database.Database) {
         n.rdi_source_name,
         now,
       );
+      syncKind.run(n.rdi_kind, n.slug, n.rdi_kind);
+      syncHardPct.run(n.rdi_ceiling_hard_pct, n.slug, n.rdi_ceiling_hard_pct);
     }
   });
   insertMany(NUTRIENT_SEED);

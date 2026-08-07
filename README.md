@@ -20,11 +20,12 @@ data-driven dietitian.
 - **It learns.** When it meets an ingredient or nutrient it doesn't have data
   for, it searches the web (USDA FoodData Central first, then general web),
   stores the result, and reuses it next time — so calls get cheaper over time.
-- **It builds world understanding.** There are no hardcoded RDI values. The
-  agent populates the nutrient table itself: on a fresh install it bootstraps
-  common RDIs from authoritative sources, and looks up any unknown nutrient it
-  encounters along the way. Every stored RDI keeps its source URL so you (and
-  the agent) can judge validity.
+- **It builds world understanding.** ~35 well-established nutrients (macros,
+  vitamins, minerals, the essential fatty acids) ship pre-seeded with sourced
+  RDI/DV values, so common tracking works out of the box. Anything else it
+  encounters — an exotic nutrient in an ingredient you log — gets looked up
+  via web search and stored with its source URL, auditable on the
+  **Nutrients** page.
 - **It suggests data-driven meals.** Suggestions aren't a gut-feel random pick.
   The agent checks your current nutrient gaps, polls stored ingredients that
   cover those gaps, then searches the web for "meals with X" — so you get a
@@ -46,7 +47,7 @@ data-driven dietitian.
 
 ```bash
 pnpm install
-cp .env.example .env   # then fill in OPENROUTER_TOKEN and USDA_TOKEN
+touch .env   # fill in the vars below (at minimum OPENROUTER_TOKEN, USDA_TOKEN, SESSION_SECRET)
 pnpm dev
 ```
 
@@ -61,6 +62,8 @@ Required env vars:
 | `SESSION_SECRET` | Long random string for signing session cookies |
 | `BASE_URL` | Public URL of the deployment (used for self-referential links) |
 | `AGENT_RATE_LIMIT_PER_HOUR` | Optional. Max chat messages per user per hour (default 30) |
+| `DATA_DIR` | Optional. Where `food.db` lives (default `./data`) |
+| `LOG_LEVEL` | Optional. `debug` for verbose logs (default `info`) |
 
 The SQLite file lives at `./data/food.db` locally (gitignored).
 
@@ -74,10 +77,10 @@ ingredients and looking up nutrition (USDA first, then web search). Ask
 RDI values; ask for a meal suggestion and it picks ingredients that cover
 your actual deficits and searches the web for ideas.
 
-On a fresh install the nutrient table is empty — the agent bootstraps RDI
-values itself by searching the web for common nutrients the first time you
-ask about gaps or suggestions. Every stored RDI keeps its source URL so you
-can audit it on the **Nutrients** page.
+Common nutrients ship pre-seeded with sourced RDI values (see the
+**Nutrients** page). Anything else the agent hasn't seen — an exotic
+nutrient in an ingredient you log — gets looked up via web search the first
+time it's encountered, and stored with its source URL so you can audit it.
 
 The **History** page lists every meal with its ingredients and nutrition, and
 lets you edit or delete. **Preferences** sets diet, allergies, dislikes, and

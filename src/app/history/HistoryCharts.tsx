@@ -41,7 +41,10 @@ const TREND_SLUGS = ["protein", "fat", "carbohydrate", "fiber", "iron", "vitamin
 
 function shortDate(iso: string): string {
   const d = new Date(iso + "T00:00:00");
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  // Fixed locale, not the runtime default — the server's locale and the
+  // browser's locale can differ (e.g. en-US "Aug 7" vs en-GB "7 Aug"),
+  // which is a hydration mismatch since this renders during SSR too.
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 function macroData(days: DayData[]) {
