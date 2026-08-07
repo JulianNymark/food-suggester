@@ -171,15 +171,17 @@ export async function storeIngredientByFdcId(
     );
     return getIngredientById(existing.id)!;
   }
-  const info = db
-    .prepare(
-      `INSERT OR IGNORE INTO ingredients (name, source, usda_fdc_id, last_verified_at, raw)
-       VALUES (?, 'usda', ?, ?, ?)`,
-    )
-    .run(name, fdcId, now, JSON.stringify(detail)) as {
-    lastInsertRowid: number | bigint;
-  };
-  const ingredientId = Number(info.lastInsertRowid);
+  db.prepare(
+    `INSERT OR IGNORE INTO ingredients (name, source, usda_fdc_id, last_verified_at, raw)
+     VALUES (?, 'usda', ?, ?, ?)`,
+  ).run(name, fdcId, now, JSON.stringify(detail));
+  // Re-fetch by name — under concurrent lookups the INSERT OR IGNORE may be
+  // a no-op (another request inserted the same name first), and
+  // lastInsertRowid is unreliable after a no-op (returns the last successful
+  // insert on the connection, which could be a different row entirely).
+  const row = getIngredientByName(name);
+  if (!row) throw new LookupError("internal", `ingredient "${name}" vanished after insert`);
+  const ingredientId = row.id;
   await insertUsdaNutrients(
     ingredientId,
     detail.foodNutrients.map((fn) => ({
@@ -201,15 +203,15 @@ async function storeFromUsda(
 ): Promise<StoredIngredient> {
   const db = getDb();
   const now = new Date().toISOString();
-  const info = db
-    .prepare(
-      `INSERT OR IGNORE INTO ingredients (name, source, usda_fdc_id, last_verified_at, raw)
-       VALUES (?, 'usda', ?, ?, ?)`,
-    )
-    .run(name, match.fdcId, now, JSON.stringify(match)) as {
-      lastInsertRowid: number | bigint;
-    };
-  const ingredientId = Number(info.lastInsertRowid);
+  db.prepare(
+    `INSERT OR IGNORE INTO ingredients (name, source, usda_fdc_id, last_verified_at, raw)
+     VALUES (?, 'usda', ?, ?, ?)`,
+  ).run(name, match.fdcId, now, JSON.stringify(match));
+  // Re-fetch by name — see storeIngredientByFdcId for why lastInsertRowid is
+  // unreliable under concurrent lookups of the same ingredient.
+  const row = getIngredientByName(name);
+  if (!row) throw new LookupError("internal", `ingredient "${name}" vanished after insert`);
+  const ingredientId = row.id;
 
   await insertUsdaNutrients(ingredientId, match.foodNutrients, (n) => n.value, userId);
 
@@ -320,15 +322,15 @@ async function storeFromWeb(name: string, userId?: number | null): Promise<Store
 
   const db = getDb();
   const now = new Date().toISOString();
-  const info = db
-    .prepare(
-      `INSERT OR IGNORE INTO ingredients (name, source, last_verified_at, raw)
-       VALUES (?, 'web', ?, ?)`,
-    )
-    .run(name, now, JSON.stringify({ results: results.slice(0, 3) })) as {
-      lastInsertRowid: number | bigint;
-    };
-  const ingredientId = Number(info.lastInsertRowid);
+  db.prepare(
+    `INSERT OR IGNORE INTO ingredients (name, source, last_verified_at, raw)
+     VALUES (?, 'web', ?, ?)`,
+  ).run(name, now, JSON.stringify({ results: results.slice(0, 3) }));
+  // Re-fetch by name — see storeIngredientByFdcId for why lastInsertRowid is
+  // unreliable under concurrent lookups of the same ingredient.
+  const row = getIngredientByName(name);
+  if (!row) throw new LookupError("internal", `ingredient "${name}" vanished after insert`);
+  const ingredientId = row.id;
 
   for (const n of extracted) {
     // Canonicalize: if a nutrients row already exists with the same display
