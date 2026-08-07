@@ -98,6 +98,59 @@ fly deploy
 at `/data` (where the SQLite file lives). The Dockerfile builds the Next.js
 standalone output on `node:22-slim`.
 
+## Model provider selection
+
+The agent runs on OpenRouter's `z-ai/glm-5.2`. OpenRouter routes each request
+to one of several upstream providers (AkashML, SiliconFlow, Novita, …) that
+serve the same model. Each provider has its own data-handling policy, country,
+and throughput — and since the model is the same, which one handles your data
+is a privacy decision the user should make for themselves.
+
+**Where to configure:** the **Preferences** page has a *Model provider*
+section listing every eligible provider as a table. Check the ones you're
+comfortable with; the agent then pins every LLM call (chat, meal breakdown,
+nutrition lookups) to your selection via OpenRouter's `provider.order` field.
+Leave them all unchecked to let OpenRouter choose automatically.
+
+### How the list is filtered
+
+The table is pre-filtered so the choice is easy:
+
+- **fp8 only.** GLM-5.2 ships in fp8 and fp4 quantizations; fp8 is the
+  higher-fidelity option and is fine for this agent's work, so fp4 is hidden.
+- **Under $4.40 / million output tokens.** You don't pay directly, but the
+  host's OpenRouter credit does — this keeps cost predictable without the
+  user having to think about it.
+- **Price is not shown.** Since the user isn't paying, price would just be
+  noise; the cost ceiling is enforced silently instead.
+
+### The "Zero retention" badge
+
+OpenRouter marks each provider with a **Zero Data Retention (ZDR)** policy.
+A ZDR provider certifies that it will **not store your prompts or
+completions for any period** after fulfilling the request — no logging, no
+training, no retention for abuse-scanning or legal holds. Providers that
+retain (even if they don't train) are shown as "May retain" in the table.
+
+All three default providers — `akashml/fp8`, `siliconflow/fp8`, and
+`novita/fp8` — carry the ZDR badge, so the app's meal/health data is never
+stored at the inference provider. (OpenRouter itself also has a ZDR policy by
+default; see [their privacy docs](https://openrouter.ai/docs/guides/privacy/provider-logging).)
+
+### What the table shows
+
+| Column | Meaning |
+|---|---|
+| **Provider** | The upstream's display name and its OpenRouter tag (e.g. `novita/fp8`) |
+| **Throughput** | Tokens/sec. OpenRouter's API doesn't expose this for GLM-5.2 yet, so the values are a hand-scraped snapshot (hover for the date); live API data takes over if/when it appears. |
+| **Latency** | Time-to-first-token in seconds, from the same scraped snapshot. |
+| **Uptime** | 30-day uptime % from OpenRouter's live API. |
+| **Region** | Emoji flag of the provider's headquarters / datacenter — hover for the country name. This is where your data is processed. |
+| **Retention** | "Zero retention" (ZDR) or "May retain", per the provider's policy |
+
+Every column is sortable — click a header to reorder the table (defaults to
+throughput, descending).
+
 ## Auth model
 
 Trust-based, no passwords. Enter a username on first visit — that's your

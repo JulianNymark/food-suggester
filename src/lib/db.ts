@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS preferences (
   height_cm            REAL,        -- used for TDEE. NULL = use default.
   activity_level       TEXT,        -- sedentary|light|moderate|active|very_active. NULL = use default.
   timezone             TEXT,        -- IANA tz, e.g. "Europe/Oslo". NULL = UTC.
+  provider_tags        TEXT,        -- JSON array of OpenRouter provider tags the user allows (e.g. ["novita/fp8"]). NULL = no pinning, let OpenRouter pick.
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
@@ -223,6 +224,9 @@ function migrate(db: Database.Database) {
   }
   if (!prefHas.has("timezone")) {
     db.exec(`ALTER TABLE preferences ADD COLUMN timezone TEXT`);
+  }
+  if (!prefHas.has("provider_tags")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN provider_tags TEXT`);
   }
 
   // One-time fixup: a prior RDI extraction stored the per-kg coefficient

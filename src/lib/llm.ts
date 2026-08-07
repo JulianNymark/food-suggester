@@ -1,13 +1,16 @@
 import OpenAI from "openai";
 import { log, preview } from "@/lib/log";
 import { recordLlmUsage } from "@/lib/usage";
+import { MODEL } from "@/lib/model";
+import { getPreferences } from "@/lib/preferences";
+import { resolveProviderTags } from "@/lib/providers";
 
 // OpenRouter is OpenAI-compatible. We point the openai SDK at it so the same
 // code works for the breakdown call (this milestone) and the agent loop (M5).
 
 const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 
-export const MODEL = "z-ai/glm-5.2";
+export { MODEL };
 
 let _client: OpenAI | null = null;
 
@@ -46,11 +49,21 @@ export async function callForJson<T>(
 ): Promise<T> {
   const tag = opts.tag ?? tool.name;
   const maxTokens = opts.maxTokens ?? 800;
+
+  // Resolve the user's chosen OpenRouter providers (if any) so even
+  // one-off structured calls respect their privacy/cost selection.
+  let providerOrder: string[] | null = null;
+  if (opts.userId) {
+    const prefs = getPreferences(opts.userId);
+    providerOrder = await resolveProviderTags(prefs.provider_tags);
+  }
+
   log.debug("llm.call_for_json.start", {
     tag,
     tool: tool.name,
     msgs: messages.length,
     max_tokens: maxTokens,
+    providers: providerOrder ?? "auto",
     user_msg: preview(messages[messages.length - 1]?.content ?? "", 160),
   });
 
@@ -72,7 +85,11 @@ export async function callForJson<T>(
       tool_choice: { type: "function", function: { name: tool.name } },
       temperature: opts.temperature ?? 0.2,
       max_tokens: attempt === 1 ? maxTokens : Math.max(maxTokens, 2000),
-    });
+      // OpenRouter-specific: pin to the user's selected providers. The openai
+      // SDK strips unknown fields under strict types, so we cast — the field
+      // is passed straight through to OpenRouter's router.
+      ...(providerOrder ? { provider: { order: providerOrder, allow_fallbacks: false } } : {}),
+    } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming);
 
     const usage = res.usage as
       | (OpenAI.CompletionUsage & { cost?: number })

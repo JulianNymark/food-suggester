@@ -1,5 +1,7 @@
 import type OpenAI from "openai";
-import { getLlm, MODEL } from "@/lib/llm";
+import { getLlm } from "@/lib/llm";
+import { MODEL } from "@/lib/model";
+import { resolveProviderTags } from "@/lib/providers";
 import { nutritionGaps } from "@/lib/meals";
 import { getDb } from "@/lib/db";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
@@ -167,6 +169,12 @@ export async function runAgentLoop(opts: {
     locale: opts.locale ?? null,
   });
 
+  // Resolve the user's selected OpenRouter providers once per turn — the loop
+  // makes many completion calls and they should all route consistently.
+  const prefs = getPreferences(opts.userId);
+  const providerOrder = await resolveProviderTags(prefs.provider_tags);
+  log.debug("agent.loop.providers", { providers: providerOrder ?? "auto" });
+
   const system = await buildSystemPrompt(opts.userId, opts.locale);
   const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
     { role: "system", content: system },
@@ -185,7 +193,9 @@ export async function runAgentLoop(opts: {
       tool_choice: "auto",
       temperature: 0.3,
       max_tokens: MAX_COMPLETION_TOKENS,
-    });
+      // OpenRouter-specific: pin to the user's selected providers.
+      ...(providerOrder ? { provider: { order: providerOrder, allow_fallbacks: false } } : {}),
+    } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming);
 
     const usage = res.usage as
       | (OpenAI.CompletionUsage & { cost?: number })

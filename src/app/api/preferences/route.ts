@@ -3,6 +3,7 @@ import { handleApiError, json, apiError } from "@/lib/api";
 import { getDb } from "@/lib/db";
 import { getPreferences } from "@/lib/preferences";
 import { isValidTimezone } from "@/lib/time";
+import { listEligibleProvidersSafe } from "@/lib/providers";
 
 const VALID_DIETS = [
   "omnivore",
@@ -42,6 +43,7 @@ export async function PUT(req: Request) {
           height_cm?: unknown;
           activity_level?: unknown;
           timezone?: unknown;
+          provider_tags?: unknown;
         }
       | null;
 
@@ -110,6 +112,23 @@ export async function PUT(req: Request) {
         patch.timezone = body.timezone;
       } else {
         return apiError(400, "invalid_timezone", "timezone must be a valid IANA timezone name, or null to clear");
+      }
+    }
+    if (body?.provider_tags !== undefined) {
+      if (body.provider_tags === null) {
+        patch.provider_tags = null;
+      } else if (
+        Array.isArray(body.provider_tags) &&
+        body.provider_tags.every((t) => typeof t === "string" && t.length > 0 && t.length < 64)
+      ) {
+        // Validate against the live eligible set so a user can't pin to a
+        // tag that no longer exists or was never valid.
+        const eligible = await listEligibleProvidersSafe();
+        const valid = new Set(eligible.map((p) => p.tag));
+        const filtered = body.provider_tags.filter((t) => valid.has(t));
+        patch.provider_tags = filtered.length > 0 ? JSON.stringify(filtered) : null;
+      } else {
+        return apiError(400, "invalid_provider_tags", "provider_tags must be an array of provider tag strings, or null to clear");
       }
     }
 

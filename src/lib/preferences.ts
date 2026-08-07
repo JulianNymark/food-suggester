@@ -43,6 +43,7 @@ export type UserPreferences = {
   activity_level_set: boolean;
   timezone: string; // always resolved — falls back to "UTC"
   timezone_set: boolean;
+  provider_tags: string[] | null; // OpenRouter provider tags the user allows; null = no pinning
 };
 
 type PreferencesRow = {
@@ -57,6 +58,7 @@ type PreferencesRow = {
   height_cm: number | null;
   activity_level: string | null;
   timezone: string | null;
+  provider_tags: string | null;
 };
 
 const ACTIVITY_LEVELS = new Set<string>(Object.keys(ACTIVITY_MULTIPLIERS));
@@ -66,12 +68,24 @@ export function getPreferences(userId: number): UserPreferences {
   const row = db
     .prepare(
       `SELECT diet, allergies, quick_easy, disliked_ingredients, notes, gender,
-              weight_kg, age, height_cm, activity_level, timezone
+              weight_kg, age, height_cm, activity_level, timezone, provider_tags
        FROM preferences WHERE user_id = ?`,
     )
     .get(userId) as PreferencesRow | undefined;
 
   const activityValid = row?.activity_level != null && ACTIVITY_LEVELS.has(row.activity_level);
+
+  let providerTags: string[] | null = null;
+  if (row?.provider_tags) {
+    try {
+      const parsed = JSON.parse(row.provider_tags);
+      if (Array.isArray(parsed) && parsed.every((t) => typeof t === "string")) {
+        providerTags = parsed.length > 0 ? parsed : null;
+      }
+    } catch {
+      providerTags = null;
+    }
+  }
 
   return {
     diet: row?.diet ?? null,
@@ -90,6 +104,7 @@ export function getPreferences(userId: number): UserPreferences {
     activity_level_set: activityValid,
     timezone: isValidTimezone(row?.timezone) ? row!.timezone! : DEFAULT_TIMEZONE,
     timezone_set: isValidTimezone(row?.timezone),
+    provider_tags: providerTags,
   };
 }
 
