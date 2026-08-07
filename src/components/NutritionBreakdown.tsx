@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { Star } from "lucide-react";
 import { InfoButton } from "@/components/InfoButton";
 import {
   GROUP_LABEL,
@@ -24,6 +25,10 @@ export type BreakdownNutrient = {
   rdi_kind?: "target" | "ceiling";
   // ceiling only: %RDI for a fully-red bar. null/undefined = generic 150.
   rdi_ceiling_hard_pct?: number | null;
+  // ceiling only: %RDI at which the green→red gradient STARTS. null/undefined
+  // = generic 100 (bar stays green up to 100% then reddens). Lower = redden
+  // sooner, for nutrients with no safe/needed intake (added sugars: 10).
+  rdi_ceiling_soft_pct?: number | null;
   pct: number | null;
 };
 
@@ -37,7 +42,7 @@ const NO_OFFICIAL_RDI_REASON: Record<string, string> = {
   // Specific, science-backed reasons for the two where "no target" needs
   // explaining, not just asserting.
   sugars:
-    "No target on purpose — depends on source: whole fruit/dairy sugar is fine, added sugar isn't. Track Added Sugars below instead.",
+    "No target on purpose — depends on source: whole fruit/dairy sugar (intrinsic sugars, per WHO) is fine, added sugar isn't. Track Added Sugars (in the Macronutrients list above) instead.",
   trans_fat: "No safe level established (FDA, 2015) — there's no number to set, just minimize it.",
   // Generic reason for the rest — no established DRI anywhere, not a gap
   // waiting to be filled.
@@ -56,18 +61,38 @@ const NO_OFFICIAL_RDI_REASON: Record<string, string> = {
 };
 const GENERIC_NO_RDI_REASON = "No official Daily Value for this nutrient";
 
+// Display formatting: cap at 1 decimal place, but drop the trailing ".0"
+// for whole numbers (e.g. 256.905 → "256.9", 50.0 → "50", 0.843 → "0.8").
+// Nutrients with small amounts (µg-level vitamins) keep the decimal where it
+// matters; macros that happen to be whole numbers stay clean.
+function fmtAmount(n: number): string {
+  const r = Math.round(n * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
+function fmtPct(n: number): string {
+  const r = Math.round(n * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
 // Perceptually-even green→red shift for "ceiling" nutrients, done natively
-// in OKLCH via CSS color-mix() (no JS color math needed) — full green up to
-// 100%, fully red by 150% over. "target" nutrients always stay green: going
-// over just means "more than enough", not "too much".
+// in OKLCH via CSS color-mix() (no JS color math needed). Full green up to
+// softPct (default 100), then a linear gradient to fully red by hardPct
+// (default 150). softPct < 100 makes the bar warm earlier — used for
+// nutrients with no safe/needed intake where even a little should read as
+// "watch this" (added sugars: softPct=10). "target" nutrients always stay
+// green: going over just means "more than enough", not "too much".
 function progressColor(
   pct: number,
   kind: "target" | "ceiling" | undefined,
   hardPct: number | null | undefined,
+  softPct: number | null | undefined,
 ): string | undefined {
-  if (kind !== "ceiling" || pct <= 100) return undefined; // undefined = CSS default (var(--primary))
-  const hard = hardPct ?? 150; // per-nutrient override, else generic default
-  const t = Math.min((pct - 100) / (hard - 100), 1); // 100% → 0, hard%+ → 1
+  if (kind !== "ceiling") return undefined; // undefined = CSS default (var(--primary))
+  const soft = softPct ?? 100;
+  if (pct <= soft) return undefined; // green
+  const hard = hardPct ?? 150;
+  const t = Math.min((pct - soft) / (hard - soft), 1); // soft% → 0, hard%+ → 1
   return `color-mix(in oklch, var(--danger) ${Math.round(t * 100)}%, var(--primary))`;
 }
 
@@ -94,7 +119,7 @@ function NutrientRow({
   const scaledPerKg = n.rdi_per_kg_value != null && n.rdi_per_kg_value > 0;
   const scaledPctKcal =
     !scaledPerKg && n.rdi_pct_kcal_min != null && n.rdi_pct_kcal_max != null;
-  const fill = n.pct != null ? progressColor(n.pct, n.rdi_kind, n.rdi_ceiling_hard_pct) : undefined;
+  const fill = n.pct != null ? progressColor(n.pct, n.rdi_kind, n.rdi_ceiling_hard_pct, n.rdi_ceiling_soft_pct) : undefined;
 
   // One-time-read scaling note — used to be its own line under every bar;
   // now lives in the info popover so the row stays a single compact line.
@@ -133,8 +158,19 @@ function NutrientRow({
         )}
       </span>
       <span className="nutri-amount">
-        <strong>{n.amount}</strong> {n.unit}
-        {hasRdi && <> · {n.pct}%</>}
+        <strong>{fmtAmount(n.amount)}</strong> {n.unit}
+        {hasRdi && <> · {fmtPct(n.pct!)}%</>}
+      </span>
+      <span className="nutri-star">
+        {hasRdi && n.rdi_kind === "target" && (
+          <Star
+            className={compact ? "h-4 w-4" : "h-[18px] w-[18px]"}
+            fill={(n.pct ?? 0) >= 100 ? "oklch(0.82 0.17 85)" : "none"}
+            strokeWidth={1.5}
+            style={{ color: (n.pct ?? 0) >= 100 ? "oklch(0.82 0.17 85)" : "var(--border)" }}
+            aria-label={(n.pct ?? 0) >= 100 ? "Target met" : "Target not yet met"}
+          />
+        )}
       </span>
     </div>
   );

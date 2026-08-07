@@ -2,14 +2,15 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 export function UndoLastMeal({ mealId, description }: { mealId: number; description: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [confirmUndo, setConfirmUndo] = useState(false);
 
   async function undo() {
-    if (!confirm(`Undo "${description}"? Deletes the meal and its items.`)) return;
     setBusy(true);
     setErr(null);
     try {
@@ -24,6 +25,7 @@ export function UndoLastMeal({ mealId, description }: { mealId: number; descript
       setErr("Network error");
     } finally {
       setBusy(false);
+      setConfirmUndo(false);
     }
   }
 
@@ -31,7 +33,7 @@ export function UndoLastMeal({ mealId, description }: { mealId: number; descript
     <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
       <button
         type="button"
-        onClick={undo}
+        onClick={() => setConfirmUndo(true)}
         disabled={busy}
         className="link-btn"
         style={{ fontSize: "0.85rem" }}
@@ -39,6 +41,17 @@ export function UndoLastMeal({ mealId, description }: { mealId: number; descript
         {busy ? "undoing…" : "undo last"}
       </button>
       {err && <span style={{ color: "var(--warning)", fontSize: "0.8rem" }}>{err}</span>}
+      <ConfirmDialog
+        open={confirmUndo}
+        onOpenChange={setConfirmUndo}
+        title={`Undo "${description}"?`}
+        description="Deletes the meal and its items."
+        confirmLabel="Undo"
+        cancelLabel="Cancel"
+        destructive
+        busy={busy}
+        onConfirm={undo}
+      />
     </span>
   );
 }

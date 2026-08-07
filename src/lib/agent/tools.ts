@@ -16,8 +16,11 @@ import {
   getIngredientById,
   getIngredientByName,
   refreshIngredientNutrition,
+  storeIngredientByFdcId,
+  setIngredientNutrient,
   LookupError,
 } from "@/lib/ingredients";
+import { searchFoodCandidates } from "@/lib/usda";
 import { webSearch, webFetch } from "@/lib/websearch";
 import { lookupNutrientRdi, bootstrapRdis } from "@/lib/nutrients";
 import { getPreferences, type Gender } from "@/lib/preferences";
@@ -239,10 +242,13 @@ const delete_meal = asTool(
 
 const lookup_ingredient = asTool(
   "lookup_ingredient",
-  "Fetch + store an ingredient by name from USDA (primary). Use for any ingredient not yet in the DB, or to refresh stale data. Returns the ingredient with its nutrients.",
+  "Fetch + store an ingredient by name from USDA (primary). Use for any ingredient not yet in the DB, or to refresh stale data. Returns the ingredient with its nutrients. Pass fdc_id to store a SPECIFIC USDA food you chose via search_usda_foods. CRITICAL: `name` is the ingredient name the meal breakdown will use (e.g. 'gummy bears'), NOT the search query — add_meal matches ingredients by this exact name, so if you store under 'gummy bears candy' but the breakdown says 'gummy bears', the meal will pull the wrong (or stale) row. If a wrong same-named ingredient already exists, passing its name + the correct fdc_id refreshes it in place (overwrites the bad data).",
   {
     type: "object",
-    properties: { name: { type: "string", description: "Generic ingredient name, e.g. 'chickpeas'." } },
+    properties: {
+      name: { type: "string", description: "The ingredient name to store/look-up under — the name the meal breakdown will produce (e.g. 'gummy bears'), not the search query." },
+      fdc_id: { type: "integer", description: "Optional USDA fdcId to store a specific food (from search_usda_foods). Omit to auto-pick the top USDA search hit." },
+    },
     required: ["name"],
     additionalProperties: false,
   },
@@ -250,7 +256,10 @@ const lookup_ingredient = asTool(
     const name = str(args.name);
     if (!name) return errShape("bad_request", "name required");
     try {
-      const ingredient = await lookupIngredient(name, ctx.userId);
+      const fdcId = num(args.fdc_id);
+      const ingredient = fdcId
+        ? await storeIngredientByFdcId(name, fdcId, ctx.userId)
+        : await lookupIngredient(name, ctx.userId);
       return { ingredient };
     } catch (e) {
       if (e instanceof LookupError)
@@ -260,6 +269,44 @@ const lookup_ingredient = asTool(
           e.retryHint ?? "search_web",
         );
       throw e;
+    }
+  },
+);
+
+const search_usda_foods = asTool(
+  "search_usda_foods",
+  "Search USDA FoodData Central for ingredient candidates BEFORE storing one. Returns up to 8 matches, each with fdcId, description, dataType (Foundation/SR Legacy/Survey/Branded), relevance score, and a snapshot of key nutrients per 100g (energy, protein, fat, carbohydrate, fiber, sugars, added_sugars) — so you can sanity-check the match. Use this when the ingredient name is ambiguous or could match the wrong thing (e.g. 'gummy bears' → the animal 'Bear' vs 'Candy, gummy'; branded products; multi-word names where one word is rare). Then call lookup_ingredient with the chosen fdc_id to store it. For plain whole foods (banana, oats, chicken breast) the auto-match is usually fine — skip this and call lookup_ingredient directly.",
+  {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description:
+          "Search query for USDA FoodData Central. USDA does token-based full-text matching, so a rare word in the name can dominate (e.g. 'gummy bears' over-matches the animal 'Bear'). Pick a query that biases toward the food: add a category word ('gummy bears candy', 'twix chocolate candy') or drop the rare ambiguous word ('gummy candy' instead of 'gummy bears'). For packaged/branded products, also pass data_type=['Branded'].",
+      },
+      data_type: {
+        type: "array",
+        items: { type: "string", enum: ["Foundation", "SR Legacy", "Survey (FNDDS)", "Branded"] },
+        description:
+          "Optional USDA data types to search. Omit to search all types (best for disambiguation — you see Foundation/SR Legacy whole foods AND Branded products side by side). Pass ['Branded'] for packaged/branded products (candy, snacks, cereals, restaurant items) — Branded foods are listed by their package name, e.g. 'GUMMY BEARS'.",
+      },
+      page_size: { type: "integer", description: "Max results, default 8, max 12." },
+    },
+    required: ["query"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const query = str(args.query);
+    if (!query) return errShape("bad_request", "query required");
+    const pageSize = Math.min(num(args.page_size) ?? 8, 12);
+    const dataType = Array.isArray(args.data_type)
+      ? (args.data_type as string[]).filter((s) => typeof s === "string")
+      : undefined;
+    try {
+      const candidates = await searchFoodCandidates(query, { pageSize, dataType });
+      return { candidates };
+    } catch (e) {
+      return errShape("search_error", (e as Error).message ?? "USDA search failed");
     }
   },
 );
@@ -307,6 +354,36 @@ const get_ingredient = asTool(
       return ingredient ? { ingredient } : errShape("not_found", `no stored ingredient named "${name}"`, "lookup_ingredient");
     }
     return errShape("bad_request", "provide id or name");
+  },
+);
+
+const set_ingredient_nutrient = asTool(
+  "set_ingredient_nutrient",
+  "Set or override a SINGLE nutrient value for an ingredient, from YOUR judgment — not from USDA. Use when USDA lacks a field you can derive: the canonical case is `added_sugars` on a raw commodity sugar (white sugar, corn syrup, honey, maple syrup, agave nectar). USDA only reports total `sugars` for these — `added_sugars` is a packaged-food concept, so a raw sugar ingredient ends up with no added_sugars row even though it's literally 100% added sugar. After looking up such an ingredient, if it has `sugars` but no `added_sugars`, set added_sugars = its sugars value (refined sugar IS added sugar). Do NOT do this for whole fruit or dairy — their sugars are intrinsic, not added. The value is tagged source='agent' so its non-USDA origin is auditable.",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer", description: "The ingredient to set the value on." },
+      nutrient_slug: { type: "string", description: "Nutrient slug, e.g. 'added_sugars'." },
+      amount_per_100g: { type: "number", description: "Amount per 100g of the ingredient." },
+      unit: { type: "string", description: "Unit, e.g. 'g', 'mg'. Must match the nutrient's unit." },
+    },
+    required: ["ingredient_id", "nutrient_slug", "amount_per_100g", "unit"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const id = num(args.ingredient_id);
+    const slug = str(args.nutrient_slug);
+    const amount = num(args.amount_per_100g);
+    const unit = str(args.unit);
+    if (!id || !slug || amount == null || !unit)
+      return errShape("bad_request", "ingredient_id, nutrient_slug, amount_per_100g, unit all required");
+    try {
+      return setIngredientNutrient(id, slug, amount, unit);
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message);
+      throw e;
+    }
   },
 );
 
@@ -555,6 +632,7 @@ const update_nutrient = asTool(
       rdi_pct_kcal_max: { type: "number", description: "AMDR high bound, % of daily calories, e.g. 65 for carbohydrate." },
       rdi_kind: { type: "string", enum: ["target", "ceiling"], description: "target: over 100% is fine/good (vitamins, protein...). ceiling: over 100% is the concern (sodium, saturated fat...) — colors the progress bar toward red." },
       rdi_ceiling_hard_pct: { type: "number", description: "Ceiling nutrients only: %RDI at which the progress bar is fully red (default 150 if unset). Lower = redden faster (e.g. trans fat: 110, no safe level). Higher = more lenient (e.g. cholesterol: 200, weaker evidence for strict harm)." },
+      rdi_ceiling_soft_pct: { type: "number", description: "Ceiling nutrients only: %RDI at which the green→red gradient STARTS (default 100). Lower = redden sooner (e.g. added sugars: 10, no safe/needed intake so even a little should read as 'watch this')." },
     },
     required: ["slug"],
     additionalProperties: false,
@@ -579,6 +657,7 @@ const update_nutrient = asTool(
       ["rdi_pct_kcal_max", typeof args.rdi_pct_kcal_max === "number" ? args.rdi_pct_kcal_max : undefined],
       ["rdi_kind", args.rdi_kind === "target" || args.rdi_kind === "ceiling" ? args.rdi_kind : undefined],
       ["rdi_ceiling_hard_pct", typeof args.rdi_ceiling_hard_pct === "number" ? args.rdi_ceiling_hard_pct : undefined],
+      ["rdi_ceiling_soft_pct", typeof args.rdi_ceiling_soft_pct === "number" ? args.rdi_ceiling_soft_pct : undefined],
     ];
     for (const [col, val] of fields) {
       if (val !== undefined) {
@@ -770,8 +849,10 @@ const ALL_TOOLS: ToolDef[] = [
   update_meal,
   delete_meal,
   lookup_ingredient,
+  search_usda_foods,
   search_ingredients,
   get_ingredient,
+  set_ingredient_nutrient,
   update_ingredient_nutrition,
   list_nutrients,
   lookup_nutrient_rdi,

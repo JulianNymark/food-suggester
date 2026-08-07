@@ -64,6 +64,11 @@ export type NutrientSeedRow = {
   // per nutrient, same cost as every other seeded field here — not ongoing
   // maintenance, just a number we pick once and the agent can revise later.
   rdi_ceiling_hard_pct: number | null;
+  // Ceiling nutrients only: %RDI at which the green→red gradient STARTS.
+  // null = generic default (100) — bar stays green up to 100% then reddens
+  // toward hard_pct. Lower = redden sooner, for nutrients with no safe/needed
+  // intake where even a little should read as "watch this" (added sugars: 10).
+  rdi_ceiling_soft_pct: number | null;
 };
 
 const FDA_DV_URL =
@@ -107,6 +112,7 @@ function flat(
   rdi_value: number,
   rdi_kind: NutrientSeedRow["rdi_kind"] = "target",
   rdi_ceiling_hard_pct: number | null = null,
+  rdi_ceiling_soft_pct: number | null = null,
 ): NutrientSeedRow {
   return {
     slug,
@@ -124,6 +130,7 @@ function flat(
     rdi_source_name: FDA_DV,
     rdi_kind,
     rdi_ceiling_hard_pct,
+    rdi_ceiling_soft_pct,
   };
 }
 
@@ -148,6 +155,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_source_name: AMDR_SRC,
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
   },
   {
     slug: "fat",
@@ -165,6 +173,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_source_name: AMDR_SRC,
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
   },
   {
     slug: "protein",
@@ -182,8 +191,27 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_source_name: AMDR_SRC,
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
   },
   flat("fiber", "Fiber", "g", "macro", "Indigestible carbs — gut health, fullness, blood sugar.", 28),
+  // Added sugars — the headline "sugar" metric shown in the macro list. FDA
+  // Daily Value is a 50g ceiling (sugars added during processing/prep +
+  // syrups/honey/concentrated juices; excludes natural sugars in whole
+  // fruit/dairy). This is the one with a real health limit, so it gets the
+  // bar. WHO calls the same concept "free sugars" (slightly broader — also
+  // includes sugars naturally present in honey/syrups/fruit juice
+  // concentrates, which FDA folds into "added" anyway).
+  flat(
+    "added_sugars",
+    "Added sugars",
+    "g",
+    "macro",
+    "Sugars added during processing/prep — excludes natural sugars in fruit, dairy, etc. This is a ceiling, not a target: lower is better.",
+    50,
+    "ceiling",
+    null, // hard_pct: generic default (150)
+    10, // soft_pct: gradient starts at 10% — no safe/needed intake, so even a little should read as "watch this"
+  ),
   // Total sugars (natural + added) deliberately has NO seeded RDI, and this
   // isn't just "no number exists yet" — it's that the number would be
   // actively misleading. Unlike sodium/satfat/trans fat (where less is
@@ -193,17 +221,18 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
   // protective per the 2026 AHA Dietary Guidance) — it's isolated sugar
   // (soda, candy, fruit juice without the fruit) that's the actual concern.
   // That's precisely why FDA/DGA split out Added Sugars as its own tracked
-  // line (below) instead of capping total sugar. Forcing a "less is better"
+  // line (above) instead of capping total sugar. Forcing a "less is better"
   // bar onto this number — tried and reverted this session — would flag a
-  // banana the same as candy. Added Sugars is the metric that means
-  // something; this row exists only so rdi_kind stays correct if the agent
-  // ever force-looks-up a number anyway.
+  // banana the same as candy. Demoted to "other" / the expandable nutrient
+  // list: still recorded (USDA #2000, what a banana logs as "Sugars"), just
+  // not the headline. rdi_kind stays "ceiling" only so it's correct if the
+  // agent ever force-looks-up a number anyway.
   {
     slug: "sugars",
-    name: "Sugars",
+    name: "Total sugars",
     unit: "g",
-    category: "macro",
-    description: "Simple carbs, natural + added combined. No progress bar on purpose: whole-fruit/dairy sugar isn't something to minimize the way added sugar is, and this total can't tell the two apart. Track Added Sugars (below) instead — that's the number with a real ceiling.",
+    category: "other",
+    description: "All simple sugars — natural (fruit/dairy) + added — combined. No progress bar on purpose: whole-fruit/dairy sugar (intrinsic sugars, per WHO) isn't something to minimize the way added sugar is, and this total can't tell the two apart. Track Added Sugars (above) instead — that's the number with a real ceiling.",
     rdi_value: null,
     rdi_per_kg_value: null,
     rdi_value_male: null,
@@ -214,16 +243,8 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_source_name: null,
     rdi_kind: "ceiling",
     rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
   },
-  flat(
-    "added_sugars",
-    "Added sugars",
-    "g",
-    "other",
-    "Sugars added during processing/prep — excludes natural sugars in fruit, dairy, etc. This is a ceiling, not a target: lower is better.",
-    50,
-    "ceiling",
-  ),
 
   // ---- iron: the one mineral where flat-DV-for-everyone is badly wrong
   // (DV uses the higher, female, RDA — a man using it overstates his
@@ -244,6 +265,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_source_name: IRON_SRC,
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
   },
 
   // Total water (food + beverages) — NASEM/IOM 2004 Adequate Intake,
@@ -267,6 +289,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_source_name: WATER_SRC,
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
   },
 
   // ---- everything else: flat unisex DV, straight from the FDA table.
@@ -329,6 +352,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     // 110, not the 150 default: no safe level exists at all for trans fat,
     // so even modest overage should read as urgent, not a slow gradient.
     rdi_ceiling_hard_pct: 110,
+    rdi_ceiling_soft_pct: null,
   },
 
   // ---- the two essential fatty acids with a real NASEM/IOM Adequate
@@ -352,6 +376,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_source_name: LA_SRC,
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
   },
   {
     slug: "pufa_18_3",
@@ -369,5 +394,6 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_source_name: ALA_SRC,
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
   },
 ];

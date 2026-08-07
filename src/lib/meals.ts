@@ -43,6 +43,7 @@ export type NutrientTotal = {
   rdi_pct_kcal_max: number | null; // AMDR high bound (% of calories)
   rdi_kind: "target" | "ceiling"; // target: over 100% is fine/good. ceiling: over 100% is the concern (color the bar toward red).
   rdi_ceiling_hard_pct: number | null; // ceiling only: %RDI for a fully-red bar. null = generic default.
+  rdi_ceiling_soft_pct: number | null; // ceiling only: %RDI at which the green→red gradient starts. null = generic default (100).
   pct: number | null; // null when RDI unknown
 };
 
@@ -154,7 +155,8 @@ const BREAKDOWN_SYSTEM = `You break a meal description into its individual ingre
 
 Rules:
 - Use generic ingredient names that a nutrition database (USDA FoodData Central) would recognize. "chana masala" → chickpeas, onion, tomato, etc. "a slice of toast" → bread. "the meat" → chicken breast (or whatever the description implies).
-- Estimate grams from the portion description. A "largeish portion" of a curry ≈ 250g of the main ingredient. A slice of bread ≈ 30g. A medium egg ≈ 50g. If no portion is given, use a reasonable single-serving estimate.
+- BRANDED / PACKAGED PRODUCTS: do NOT decompose a named branded product into its constituents. A "bag of Reese's Pieces", "a Snickers bar", "a can of Coke", "a bag of Doritos" are each ONE ingredient — keep the product name as-is (e.g. "Reese's Pieces", "Snickers", "Coca-Cola", "Doritos"). The nutrition database has the exact product as a single entry; splitting it into "peanut butter, sugar, chocolate" loses the accurate per-product nutrition and double-counts. Only decompose dishes/meals made from separate ingredients (a stir-fry, a sandwich, "oats with banana"), not factory-made packaged products.
+- Estimate grams from the portion description. A "largeish portion" of a curry ≈ 250g of the main ingredient. A slice of bread ≈ 30g. A medium egg ≈ 50g. A typical bag of candy ≈ 40-50g. If no portion is given, use a reasonable single-serving estimate.
 - Keep portion_text as the user's original phrasing for that ingredient ("largeish portion", "about a cup", "2 slices"). If the user gave no portion detail, use an empty string.
 - One entry per distinct ingredient, not per dish.
 - Do not include water, salt, or spices unless the description explicitly mentions them in meaningful quantity.
@@ -162,9 +164,24 @@ Rules:
 
 export async function breakdownMeal(description: string, userId?: number | null): Promise<BreakdownItem[]> {
   log.info("breakdown.start", { description: description.slice(0, 120) });
+  // Surface already-stored ingredient names so the breakdown reuses EXACT
+  // names (case-sensitive) instead of coining a variant the lookup then
+  // misses — e.g. pre-stored "snickers bar" vs a breakdown "Snickers" would
+  // bypass the disambiguated ingredient and fall back to a wrong USDA hit.
+  // Capped to keep the prompt bounded; recent ingredients matter most.
+  const db = getDb();
+  const storedNames = (
+    db
+      .prepare(`SELECT name FROM ingredients ORDER BY id DESC LIMIT 200`)
+      .all() as { name: string }[]
+  ).map((r) => r.name);
+  const storedLine =
+    storedNames.length > 0
+      ? `\n- The following ingredients are already in the database. If the meal contains any of these, use the EXACT name shown (case-sensitive) so it reuses the stored nutrition instead of creating a duplicate: ${storedNames.map((n) => `"${n}"`).join(", ")}.`
+      : "";
   const result = await callForJson<{ items: BreakdownItem[] }>(
     [
-      { role: "system", content: BREAKDOWN_SYSTEM },
+      { role: "system", content: BREAKDOWN_SYSTEM + storedLine },
       { role: "user", content: description },
     ],
     BREAKDOWN_TOOL,
@@ -340,7 +357,8 @@ const RDI_COLUMNS = `n.rdi_value AS rdi_value,
               n.rdi_pct_kcal_min AS rdi_pct_kcal_min,
               n.rdi_pct_kcal_max AS rdi_pct_kcal_max,
               n.rdi_kind AS rdi_kind,
-              n.rdi_ceiling_hard_pct AS rdi_ceiling_hard_pct`;
+              n.rdi_ceiling_hard_pct AS rdi_ceiling_hard_pct,
+              n.rdi_ceiling_soft_pct AS rdi_ceiling_soft_pct`;
 
 export type RdiRow = {
   slug: string;
@@ -352,6 +370,7 @@ export type RdiRow = {
   rdi_pct_kcal_max: number | null;
   rdi_kind: "target" | "ceiling";
   rdi_ceiling_hard_pct: number | null;
+  rdi_ceiling_soft_pct: number | null;
 };
 
 // Macros whose DRI is expressed as a % of daily calories (AMDR) rather than
@@ -435,11 +454,56 @@ export function nutritionSummary(
       rdi_pct_kcal_max: r.rdi_pct_kcal_max,
       rdi_kind: r.rdi_kind ?? "target",
       rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
+      rdi_ceiling_soft_pct: r.rdi_ceiling_soft_pct ?? null,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
 
-  return { date, meal_count: mealCount, tdee_kcal: profile.tdeeKcal, nutrients };
+  return { date, meal_count: mealCount, tdee_kcal: profile.tdeeKcal, nutrients: backfillMacros(nutrients, profile) };
+}
+
+// Backfill macro nutrients that have no ingredient data for this meal/day.
+// Whole foods (fruit, oats, ...) report 0g added sugar per USDA, and the
+// import path skips amount<=0 rows — so a meal of only whole fruit would
+// otherwise have no `added_sugars` row at all, and the headline "Added
+// sugars" macro would silently vanish from the macro list. Keep the list
+// stable: every category='macro' nutrient always appears, at 0% when
+// absent, rather than dropping out and looking like the metric doesn't
+// exist. (Total sugars is category='other' now, so it's NOT backfilled — it
+// only shows when an ingredient actually contributed.)
+function backfillMacros(
+  rows: NutrientTotal[],
+  profile: { weightKg: number; gender?: Gender | null; tdeeKcal: number },
+): NutrientTotal[] {
+  const db = getDb();
+  const macros = db
+    .prepare(
+      `SELECT n.slug, n.name, n.unit, n.category, ${RDI_COLUMNS}
+       FROM nutrients n
+       WHERE n.category = 'macro'`,
+    )
+    .all() as (RdiRow & { name: string; unit: string; category: string })[];
+  const have = new Set(rows.map((r) => r.slug));
+  for (const m of macros) {
+    if (have.has(m.slug)) continue;
+    const rdi = effectiveRdi(m, profile);
+    rows.push({
+      slug: m.slug,
+      name: m.name,
+      unit: m.unit,
+      category: m.category,
+      amount: 0,
+      rdi_value: rdi,
+      rdi_per_kg_value: m.rdi_per_kg_value,
+      rdi_pct_kcal_min: m.rdi_pct_kcal_min,
+      rdi_pct_kcal_max: m.rdi_pct_kcal_max,
+      rdi_kind: m.rdi_kind ?? "target",
+      rdi_ceiling_hard_pct: m.rdi_ceiling_hard_pct ?? null,
+      rdi_ceiling_soft_pct: m.rdi_ceiling_soft_pct ?? null,
+      pct: rdi != null ? 0 : null,
+    });
+  }
+  return rows;
 }
 
 // ---- gaps: nutrients under 80% RDI, sorted by deficit ----
@@ -510,7 +574,7 @@ export function mealNutrition(
        ORDER BY n.category, n.name`,
     )
     .all(mealId, userId) as (RdiRow & { name: string | null; unit: string; category: string | null; amount: number })[];
-  return rows.map((r) => {
+  const nutrients: NutrientTotal[] = rows.map((r) => {
     const rdi = effectiveRdi(r, profile);
     return {
       slug: r.slug,
@@ -524,9 +588,11 @@ export function mealNutrition(
       rdi_pct_kcal_max: r.rdi_pct_kcal_max,
       rdi_kind: r.rdi_kind ?? "target",
       rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
+      rdi_ceiling_soft_pct: r.rdi_ceiling_soft_pct ?? null,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
+  return backfillMacros(nutrients, profile);
 }
 
 // ---- per-day nutrition for a date range (charts) ----
@@ -543,6 +609,7 @@ export type DayNutrition = {
     rdi: number | null;
     rdi_kind: "target" | "ceiling";
     rdi_ceiling_hard_pct: number | null;
+    rdi_ceiling_soft_pct: number | null;
     pct: number | null;
   }[];
 };
@@ -601,6 +668,7 @@ export function nutritionByDayRange(
       rdi,
       rdi_kind: r.rdi_kind ?? "target",
       rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
+      rdi_ceiling_soft_pct: r.rdi_ceiling_soft_pct ?? null,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     });
   }

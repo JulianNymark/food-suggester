@@ -408,7 +408,7 @@ const META_TOOL = {
             canonical_slug: {
               type: "string",
               description:
-                "Lowercase underscore slug. Map naming variants to the SAME slug — e.g. 'Vitamin B-6' and 'Vitamin B6' both → 'vitamin_b6'. 'Vitamin B-12' and 'Vitamin B12' → 'vitamin_b12'. Use standard slugs: energy, protein, fat, carbohydrate, fiber, sugars, sodium, calcium, iron, magnesium, potassium, zinc, copper, selenium, phosphorus, manganese, vitamin_c, vitamin_a, vitamin_d, vitamin_b12, vitamin_b6, folate, riboflavin, thiamin, vitamin_e, vitamin_k, niacin, choline, pantothenic_acid, folic_acid, iodine, water, etc.",
+                "Lowercase underscore slug. Map naming variants to the SAME slug — e.g. 'Vitamin B-6' and 'Vitamin B6' both → 'vitamin_b6'. 'Vitamin B-12' and 'Vitamin B12' → 'vitamin_b12'. Use standard slugs: energy, protein, fat, carbohydrate, fiber, added_sugars, sugars, sodium, calcium, iron, magnesium, potassium, zinc, copper, selenium, phosphorus, manganese, vitamin_c, vitamin_a, vitamin_d, vitamin_b12, vitamin_b6, folate, riboflavin, thiamin, vitamin_e, vitamin_k, niacin, choline, pantothenic_acid, folic_acid, iodine, water, etc. 'Sugars, total' → slug 'sugars' (name 'Total sugars'); 'Added sugars' → slug 'added_sugars' — keep these two separate, do not merge.",
             },
             human_name: {
               type: "string",
@@ -459,7 +459,7 @@ export async function extractNutrientMeta(
           `- "Fatty acids, total saturated" / "SFA 16:0" → slug starts with sfa_ for specific acids, "saturated fat" for total\n` +
           `- "Vitamin A, RAE" → slug "vitamin_a", name "Vitamin A"\n` +
           `- "Vitamin A, IU" → slug "vitamin_a_iu", name "Vitamin A (IU)" (different measure, keep separate)\n` +
-          `Categories: macro (energy/protein/fat/carbs/fiber/sugars/water), vitamin, mineral, other (fatty acids, carotenes, cholesterol, ash, amino acids).\n` +
+          `Categories: macro (energy/protein/fat/carbs/fiber/added_sugars/water), vitamin, mineral, other (total sugars, fatty acids, carotenes, cholesterol, ash, amino acids). 'Added sugars' (USDA #1235) → macro, slug 'added_sugars'; 'Sugars, total' (USDA #2000, natural+added) → other, slug 'sugars' — they are distinct metrics, do not merge.\n` +
           `Return one object per input, in the same order. Call record_nutrient_meta once.`,
       },
       {

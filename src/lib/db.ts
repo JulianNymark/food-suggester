@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NUTRIENT_SEED } from "@/lib/nutrientSeed";
 
@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS nutrients (
   rdi_fetched_at  TEXT,
   rdi_kind        TEXT NOT NULL DEFAULT 'target', -- target|ceiling — over 100% is fine/good (target: vitamins, protein, fiber...) vs something to minimize (ceiling: sodium, saturated fat, added sugars, trans fat, cholesterol)
   rdi_ceiling_hard_pct REAL,                     -- ceiling nutrients only: %RDI at which the progress bar is fully red. NULL = generic default (150) in code. Per-nutrient override — e.g. trans fat should redden fast (no safe level), cholesterol/approximated-sugar can be more lenient. One-time seed default, agent-adjustable via update_nutrient.
+  rdi_ceiling_soft_pct REAL,                     -- ceiling nutrients only: %RDI at which the green→red gradient STARTS. NULL = generic default (100) — bar stays green up to 100% then reddens. Lower = redden sooner, for nutrients with no safe/needed intake where even a little should read as "watch this" (e.g. added sugars: 10, so the bar visibly warms from 10% on). Agent-adjustable via update_nutrient.
   notes           TEXT,
   created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -178,6 +179,9 @@ function migrate(db: Database.Database) {
   if (!nutrientHas.has("rdi_ceiling_hard_pct")) {
     db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_ceiling_hard_pct REAL`);
   }
+  if (!nutrientHas.has("rdi_ceiling_soft_pct")) {
+    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_ceiling_soft_pct REAL`);
+  }
 
   const prefCols = db
     .prepare(`PRAGMA table_info(preferences)`)
@@ -223,6 +227,20 @@ function migrate(db: Database.Database) {
       `UPDATE nutrients SET unit = ?, rdi_value = ?, rdi_per_kg_value = ? WHERE slug = ?`,
     ).run(baseUnit, rdiValue, rdiPerKg, row.slug);
   }
+
+  // One-time re-categorization: "Added sugars" is the headline sugar metric
+  // (has the 50g ceiling → gets a progress bar) so it belongs in the macro
+  // list; "Total sugars" (natural + added, no ceiling) is demoted to "other"
+  // / the expandable nutrient list. seedNutrients() only backfills RDI gaps
+  // — it never touches category/name on existing rows — so without this the
+  // swap wouldn't apply to installs that already have these two rows. Cheap
+  // and idempotent: just sets the canonical values each boot.
+  db.prepare(
+    `UPDATE nutrients SET category = 'macro' WHERE slug = 'added_sugars'`,
+  ).run();
+  db.prepare(
+    `UPDATE nutrients SET category = 'other', name = 'Total sugars' WHERE slug = 'sugars'`,
+  ).run();
 
   seedNutrients(db);
 }
@@ -277,6 +295,10 @@ export function seedNutrients(db: Database.Database) {
   const syncHardPct = db.prepare(
     `UPDATE nutrients SET rdi_ceiling_hard_pct = ? WHERE slug = ? AND rdi_ceiling_hard_pct IS NULL AND ? IS NOT NULL`,
   );
+  // Same backfill-a-genuine-gap-only rule as rdi_ceiling_hard_pct above.
+  const syncSoftPct = db.prepare(
+    `UPDATE nutrients SET rdi_ceiling_soft_pct = ? WHERE slug = ? AND rdi_ceiling_soft_pct IS NULL AND ? IS NOT NULL`,
+  );
   const insertMany = db.transaction((rows: typeof NUTRIENT_SEED) => {
     for (const n of rows) {
       insert.run(
@@ -297,6 +319,7 @@ export function seedNutrients(db: Database.Database) {
       );
       syncKind.run(n.rdi_kind, n.slug, n.rdi_kind);
       syncHardPct.run(n.rdi_ceiling_hard_pct, n.slug, n.rdi_ceiling_hard_pct);
+      syncSoftPct.run(n.rdi_ceiling_soft_pct, n.slug, n.rdi_ceiling_soft_pct);
     }
   });
   insertMany(NUTRIENT_SEED);
@@ -311,5 +334,24 @@ export function getDb(): Database.Database {
   db.exec(SCHEMA);
   migrate(db);
   _db = db;
-  return db;
+  return _db;
+}
+
+// Wipe the on-disk SQLite database entirely (food.db + WAL/shm sidecars)
+// and reset the cached handle so the next getDb() re-creates an empty schema
+// from scratch. Dev/testing only — destroys all users, meals, ingredients,
+// settings, everything. The caller (admin wipe endpoint) is responsible for
+// any confirmation; this fn is deliberately unconditional.
+export function resetDb(): void {
+  if (_db) {
+    _db.close();
+    _db = null;
+  }
+  for (const f of [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`]) {
+    try {
+      unlinkSync(f);
+    } catch {
+      // already absent — fine
+    }
+  }
 }

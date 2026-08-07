@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 type Props = {
   mealId: number;
@@ -18,6 +19,7 @@ export function MealActions({ mealId, description, eatenAt, notes }: Props) {
   const [note, setNote] = useState(notes ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState(false);
 
   async function save() {
     setBusy(true);
@@ -47,7 +49,6 @@ export function MealActions({ mealId, description, eatenAt, notes }: Props) {
   }
 
   async function del() {
-    if (!confirm(`Delete "${description}"? This can't be undone.`)) return;
     setBusy(true);
     setErr(null);
     try {
@@ -62,6 +63,7 @@ export function MealActions({ mealId, description, eatenAt, notes }: Props) {
       setErr("Network error");
     } finally {
       setBusy(false);
+      setConfirmDel(false);
     }
   }
 
@@ -78,7 +80,7 @@ export function MealActions({ mealId, description, eatenAt, notes }: Props) {
         </button>
         <button
           type="button"
-          onClick={del}
+          onClick={() => setConfirmDel(true)}
           disabled={busy}
           style={{ padding: "2px 10px", fontSize: "0.8rem" }}
         >
@@ -86,6 +88,17 @@ export function MealActions({ mealId, description, eatenAt, notes }: Props) {
         </button>
         {err && <span style={{ color: "var(--warning)", fontSize: "0.8rem" }}>{err}</span>}
       </div>
+      <ConfirmDialog
+        open={confirmDel}
+        onOpenChange={setConfirmDel}
+        title={`Delete "${description}"?`}
+        description="This can't be undone."
+        confirmLabel="Delete"
+        cancelLabel="Cancel"
+        destructive
+        busy={busy}
+        onConfirm={del}
+      />
       {editing && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10, padding: "0.75rem", background: "var(--background)", borderRadius: 8, border: "1px solid var(--border)" }}>
           <label style={{ fontSize: "0.85rem" }}>

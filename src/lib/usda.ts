@@ -71,6 +71,8 @@ export type UsdaSearchFood = {
   fdcId: number;
   description: string;
   dataType: string;
+  foodCategory?: string;
+  score?: number;
   foodNutrients: UsdaSearchNutrient[];
 };
 
@@ -130,4 +132,62 @@ export async function searchBestMatch(query: string): Promise<UsdaSearchFood | n
     dataType: ["Foundation", "SR Legacy", "Survey (FNDDS)"],
   });
   return result.foods[0] ?? null;
+}
+
+// Compact candidate for the agent's disambiguation tool: fdcId + description
+// + dataType + USDA's relevance score + a snapshot of the macro nutrients
+// (energy/protein/fat/carb/fiber/sugars/added_sugars) straight from the
+// search response (no per-candidate detail fetch — one API call total). The
+// snapshot lets the agent sanity-check a match: "Bear" returning high
+// protein / zero sugar for a "gummy bears" query is an obvious wrong pick,
+// while "Candy, gummy" returning ~77g sugar is obviously right.
+export type FoodCandidate = {
+  fdc_id: number;
+  description: string;
+  data_type: string;
+  food_category?: string;
+  score: number;
+  nutrients: {
+    slug: string;
+    name: string;
+    amount_per_100g: number;
+    unit: string;
+  }[];
+};
+
+// USDA nutrient number → our slug, for the snapshot. Only the macros that
+// help tell foods apart at a glance.
+const SNAPSHOT_NUMBERS: Record<string, string> = {
+  "1008": "energy",
+  "1003": "protein",
+  "1004": "fat",
+  "1005": "carbohydrate",
+  "1079": "fiber",
+  "2000": "sugars",
+  "1235": "added_sugars",
+};
+
+export async function searchFoodCandidates(
+  query: string,
+  opts: { pageSize?: number; dataType?: string[] } = {},
+): Promise<FoodCandidate[]> {
+  const result = await searchFoods(query, {
+    pageSize: opts.pageSize ?? 8,
+    dataType: opts.dataType,
+  });
+  return result.foods.map((f) => ({
+    fdc_id: f.fdcId,
+    description: f.description,
+    data_type: f.dataType,
+    food_category: f.foodCategory,
+    score: f.score ?? 0,
+    nutrients: f.foodNutrients
+      .filter((n) => SNAPSHOT_NUMBERS[n.nutrientNumber])
+      .map((n) => ({
+        slug: SNAPSHOT_NUMBERS[n.nutrientNumber],
+        name: n.nutrientName,
+        amount_per_100g: n.value,
+        unit: n.unitName,
+      })),
+  }));
 }

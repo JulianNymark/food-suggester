@@ -79,8 +79,12 @@ export function getIngredientById(id: number): StoredIngredient | null {
 
 export function getIngredientByName(name: string): StoredIngredient | null {
   const db = getDb();
+  // Case-insensitive match — the breakdown LLM may produce "Snickers" or
+  // "snickers bar" while a pre-stored row is "Snickers Bar"; an exact
+  // case-sensitive = would miss and fall through to a fresh (wrong) USDA
+  // auto-match. COLLATE NOCASE makes the lookup forgiving of case alone.
   const row = db
-    .prepare(`SELECT id, name, source, usda_fdc_id, last_verified_at FROM ingredients WHERE name = ?`)
+    .prepare(`SELECT id, name, source, usda_fdc_id, last_verified_at FROM ingredients WHERE name = ? COLLATE NOCASE`)
     .get(name) as StoredIngredient | undefined;
   return row ? rowToIngredient(row) : null;
 }
@@ -110,6 +114,63 @@ export async function lookupIngredient(
 
   // USDA miss → web fallback: search + LLM extract + store with source='web'.
   return storeFromWeb(name, userId);
+}
+
+// Store a specific USDA food by its fdcId (the agent picked it from the
+// candidate list returned by search_usda_foods). Fetches the full detail
+// record (which carries more nutrients than the search response) and runs
+// the same insert path as a normal lookup. If a row with this name already
+// exists, its nutrition is refreshed in place (same as
+// refreshIngredientNutrition) so a wrong earlier match can be corrected.
+export async function storeIngredientByFdcId(
+  name: string,
+  fdcId: number,
+  userId?: number | null,
+): Promise<StoredIngredient> {
+  const detail = await getFood(fdcId);
+  const db = getDb();
+  const now = new Date().toISOString();
+  const existing = getIngredientByName(name);
+  if (existing) {
+    // Refresh in place: clear old nutrient rows, repopulate from the detail.
+    db.prepare(
+      `UPDATE ingredients SET source = 'usda', usda_fdc_id = ?, last_verified_at = ? WHERE id = ?`,
+    ).run(fdcId, now, existing.id);
+    db.prepare(`DELETE FROM ingredient_nutrients WHERE ingredient_id = ?`).run(existing.id);
+    await insertUsdaNutrients(
+      existing.id,
+      detail.foodNutrients.map((fn) => ({
+        nutrientId: fn.nutrient.id,
+        nutrientName: fn.nutrient.name,
+        unitName: fn.nutrient.unitName,
+        value: fn.amount,
+      })),
+      (e) => e.value,
+      userId,
+    );
+    return getIngredientById(existing.id)!;
+  }
+  const info = db
+    .prepare(
+      `INSERT OR IGNORE INTO ingredients (name, source, usda_fdc_id, last_verified_at, raw)
+       VALUES (?, 'usda', ?, ?, ?)`,
+    )
+    .run(name, fdcId, now, JSON.stringify(detail)) as {
+    lastInsertRowid: number | bigint;
+  };
+  const ingredientId = Number(info.lastInsertRowid);
+  await insertUsdaNutrients(
+    ingredientId,
+    detail.foodNutrients.map((fn) => ({
+      nutrientId: fn.nutrient.id,
+      nutrientName: fn.nutrient.name,
+      unitName: fn.nutrient.unitName,
+      value: fn.amount,
+    })),
+    (e) => e.value,
+    userId,
+  );
+  return getIngredientById(ingredientId)!;
 }
 
 async function storeFromUsda(
@@ -303,6 +364,42 @@ export async function refreshIngredientNutrition(ingredientId: number, userId?: 
     userId,
   );
   return getIngredientById(ingredientId)!;
+}
+
+// Set/override a single nutrient value for an ingredient, from the agent's
+// own judgment — NOT from USDA. Used when USDA lacks a field the agent can
+// derive: the canonical case is `added_sugars` on a raw commodity sugar
+// (white sugar, corn syrup, honey, maple syrup). USDA only reports total
+// `sugars` (#2000) for these — `added_sugars` (#1235) is a packaged-food
+// concept, so a raw sugar ingredient ends up with no added_sugars row even
+// though it's literally 100% added sugar. The agent recognizes this and
+// records the derived value here. `source` is tagged so the value's
+// non-USDA origin is auditable.
+export function setIngredientNutrient(
+  ingredientId: number,
+  nutrientSlug: string,
+  amountPer100g: number,
+  unit: string,
+): { ok: boolean; ingredient_id: number; nutrient_slug: string } {
+  const db = getDb();
+  const ing = db
+    .prepare(`SELECT id FROM ingredients WHERE id = ?`)
+    .get(ingredientId) as { id: number } | undefined;
+  if (!ing) throw new LookupError("not_found", "Ingredient not found");
+  if (!nutrientSlug) throw new LookupError("bad_request", "nutrient_slug required");
+  if (!Number.isFinite(amountPer100g) || amountPer100g < 0)
+    throw new LookupError("bad_request", "amount_per_100g must be a non-negative number");
+  // Ensure a nutrients metadata row exists (bare, no RDI) so the FK-free
+  // ingredient_nutrients row joins cleanly.
+  db.prepare(
+    `INSERT OR IGNORE INTO nutrients (slug, name, unit, category) VALUES (?, ?, ?, 'other')`,
+  ).run(nutrientSlug, nutrientSlug, unit);
+  db.prepare(
+    `INSERT OR REPLACE INTO ingredient_nutrients
+     (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
+     VALUES (?, ?, ?, ?, 'agent')`,
+  ).run(ingredientId, nutrientSlug, amountPer100g, unit);
+  return { ok: true, ingredient_id: ingredientId, nutrient_slug: nutrientSlug };
 }
 
 export class LookupError extends Error {

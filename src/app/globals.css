@@ -213,7 +213,7 @@
    .nutri-name; the full name is always still available via the info icon. */
 .nutri-row {
   display: grid;
-  grid-template-columns: 140px minmax(0, 1fr) 120px;
+  grid-template-columns: 140px minmax(0, 1fr) 140px 22px;
   align-items: center;
   column-gap: 12px;
   padding: 6px 0;
@@ -223,7 +223,7 @@
   border-bottom: none;
 }
 .nutri-row--compact {
-  grid-template-columns: 112px minmax(0, 1fr) 120px;
+  grid-template-columns: 112px minmax(0, 1fr) 140px 20px;
   padding: 4px 0;
 }
 .nutri-name {
@@ -247,6 +247,11 @@
   color: var(--muted);
   white-space: nowrap;
   text-align: right;
+}
+.nutri-star {
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .nutri-row--compact .nutri-amount {
   font-size: 0.78rem;

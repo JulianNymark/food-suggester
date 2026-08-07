@@ -1,0 +1,33 @@
+# flyctl launch added from .gitignore
+# deps
+node_modules
+.pnp
+**/.pnp.*
+
+# next
+.next
+out
+**/next-env.d.ts
+
+# build
+dist
+
+# data (local sqlite)
+data
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+
+# env
+**/.env
+**/.env.*
+!**/.env.example
+
+# os
+**/.DS_Store
+
+# editor
+**/.vscode
+**/.idea
+fly.toml
