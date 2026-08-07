@@ -1,14 +1,21 @@
 import { redirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
-import { listMeals, mealNutrition } from "@/lib/meals";
-import { getPreferences } from "@/lib/preferences";
+import { listMeals, mealNutrition, nutritionByDayRange, nutritionSummary } from "@/lib/meals";
+import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
+import { nutrientGroup } from "@/lib/nutrientGrouping";
+import { HistoryCharts } from "./HistoryCharts";
 import Link from "next/link";
 import { MealActions } from "./MealActions";
-import { AddMealForm } from "./AddMealForm";
 
 export const dynamic = "force-dynamic";
+
+function dateOffset(days: number, from: string): string {
+  const d = new Date(from + "T00:00:00");
+  d.setDate(d.getDate() - days);
+  return d.toISOString().slice(0, 10);
+}
 
 export default async function HistoryPage() {
   const me = await getUser();
@@ -26,6 +33,19 @@ export default async function HistoryPage() {
     ).map((n) => [n.slug, n]),
   );
 
+  const today = prefs.timezone_set
+    ? new Intl.DateTimeFormat("en-CA", { timeZone: prefs.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date())
+    : new Date().toISOString().slice(0, 10);
+
+  const range7 = nutritionByDayRange(me.id, dateOffset(6, today), today, prefs);
+  const range30 = nutritionByDayRange(me.id, dateOffset(29, today), today, prefs);
+  const todaySummary = nutritionSummary(me.id, today, prefs);
+  const tdeeKcal = estimateTdee(prefs);
+  const nutrientDescriptions = Object.fromEntries(nutrientMeta.entries()) as Record<
+    string,
+    { slug: string; name: string; description: string | null }
+  >;
+
   return (
     <main className="site-main">
       <section className="card">
@@ -36,14 +56,19 @@ export default async function HistoryPage() {
         </p>
       </section>
 
-      <section className="card" style={{ marginTop: "1rem" }}>
-        <h2>Quick add</h2>
-        <p className="muted" style={{ fontSize: "0.85rem" }}>
-          Log a meal directly without chatting. The agent still breaks it into
-          ingredients and looks up nutrition.
-        </p>
-        <AddMealForm />
+      <section className="card" style={{ marginTop: "1.25rem" }}>
+        <h2 style={{ marginBottom: 4 }}>Overview</h2>
+        <HistoryCharts
+          today={{ date: todaySummary.date, mealCount: todaySummary.meal_count, nutrients: todaySummary.nutrients }}
+          range7={{ days: range7, label: "Past 7 days" }}
+          range30={{ days: range30, label: "Past 30 days" }}
+          nutrientDescriptions={nutrientDescriptions}
+          weightKg={prefs.weight_kg}
+          tdeeKcal={tdeeKcal}
+        />
       </section>
+
+      <h2 style={{ marginTop: "1.75rem", marginBottom: "0.5rem", fontSize: "1.1rem" }}>Meals</h2>
 
       {meals.length === 0 ? (
         <section className="card" style={{ marginTop: "1rem" }}>
@@ -54,25 +79,47 @@ export default async function HistoryPage() {
         </section>
       ) : (
         meals.map((m) => {
-          const nutrition = mealNutrition(me.id, m.id, prefs.weight_kg, prefs.gender);
+          const nutrition = mealNutrition(me.id, m.id, prefs);
+          const macros = nutrition.filter((n) => nutrientGroup(n) === "macro");
+          const rest = nutrition.filter((n) => nutrientGroup(n) !== "macro");
           return (
-            <section className="card" key={m.id} style={{ marginTop: "1rem" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                <strong>{m.description}</strong>
-                <span className="muted" style={{ fontSize: "0.85rem" }}>
-                  {m.eaten_at}
-                </span>
+            <section className="card" key={m.id} style={{ marginTop: "0.75rem", padding: "1.25rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <strong style={{ fontSize: "1rem" }}>{m.description}</strong>
+                  <span className="muted" style={{ fontSize: "0.8rem", marginLeft: 8 }}>
+                    {m.eaten_at}
+                  </span>
+                </div>
+                <MealActions
+                  mealId={m.id}
+                  description={m.description}
+                  eatenAt={m.eaten_at}
+                  notes={m.notes}
+                />
               </div>
 
-              {m.notes && <p className="muted" style={{ marginTop: 4 }}>{m.notes}</p>}
+              {m.notes && <p className="muted" style={{ marginTop: 4, fontSize: "0.85rem" }}>{m.notes}</p>}
+
+              {macros.length > 0 && (
+                <div style={{ marginTop: 10 }}>
+                  <NutritionBreakdown
+                    nutrients={macros}
+                    nutrientMeta={nutrientMeta}
+                    weightKg={prefs.weight_kg}
+                    tdeeKcal={tdeeKcal}
+                    compact
+                  />
+                </div>
+              )}
 
               <details style={{ marginTop: 8 }}>
-                <summary className="muted" style={{ cursor: "pointer", fontSize: "0.9rem" }}>
+                <summary className="muted" style={{ cursor: "pointer", fontSize: "0.85rem" }}>
                   {m.items.length} ingredient{m.items.length === 1 ? "" : "s"}
                 </summary>
                 <ul style={{ marginTop: 6, paddingLeft: 20 }}>
                   {m.items.map((it) => (
-                    <li key={it.id} style={{ fontSize: "0.9rem" }}>
+                    <li key={it.id} style={{ fontSize: "0.85rem" }}>
                       <Link href={`/ingredients/${it.ingredient_id}`}>
                         {it.ingredient_name}
                       </Link>{" "}
@@ -85,27 +132,20 @@ export default async function HistoryPage() {
                 </ul>
               </details>
 
-              {nutrition.length > 0 && (
-                <details style={{ marginTop: 8 }}>
-                  <summary className="muted" style={{ cursor: "pointer", fontSize: "0.9rem" }}>
-                    nutrition
+              {rest.length > 0 && (
+                <details style={{ marginTop: 6 }}>
+                  <summary className="muted" style={{ cursor: "pointer", fontSize: "0.85rem" }}>
+                    {rest.length} more nutrient{rest.length === 1 ? "" : "s"}
                   </summary>
                   <div style={{ marginTop: 6 }}>
                     <NutritionBreakdown
-                      nutrients={nutrition}
+                      nutrients={rest}
                       nutrientMeta={nutrientMeta}
                       weightKg={prefs.weight_kg}
                     />
                   </div>
                 </details>
               )}
-
-              <MealActions
-                mealId={m.id}
-                description={m.description}
-                eatenAt={m.eaten_at}
-                notes={m.notes}
-              />
             </section>
           );
         })

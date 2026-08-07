@@ -1,5 +1,5 @@
 import type OpenAI from "openai";
-import { getDb } from "@/lib/db";
+import { getDb, seedNutrients } from "@/lib/db";
 import {
   addMeal,
   listMeals,
@@ -19,7 +19,7 @@ import {
   LookupError,
 } from "@/lib/ingredients";
 import { webSearch, webFetch } from "@/lib/websearch";
-import { lookupNutrientRdi } from "@/lib/nutrients";
+import { lookupNutrientRdi, bootstrapRdis } from "@/lib/nutrients";
 import { getPreferences, type Gender } from "@/lib/preferences";
 import { todayInTimezone, isValidTimezone } from "@/lib/time";
 
@@ -78,7 +78,7 @@ function iso(v: unknown): string | undefined {
 
 const get_user_preferences = asTool(
   "get_user_preferences",
-  "Get the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight (kg — used to scale g/kg RDIs like protein), and timezone (used to determine 'today').",
+  "Get the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight, age, height, activity level (all used to estimate their daily calorie need / TDEE, which drives the energy RDI and the carb/fat/protein targets), and timezone (used to determine 'today').",
   { type: "object", properties: {}, additionalProperties: false },
   async (_args, ctx) => ({ preferences: getPreferences(ctx.userId) }),
 );
@@ -104,8 +104,7 @@ const get_nutrition_summary = asTool(
         summary: nutritionSummary(
           ctx.userId,
           date(args.date) ?? todayInTimezone(prefs.timezone),
-          prefs.weight_kg,
-          prefs.gender,
+          prefs,
         ),
       };
   },
@@ -121,7 +120,7 @@ const get_nutrition_gaps = asTool(
   },
   async (args, ctx) => {
     const prefs = getPreferences(ctx.userId);
-    return nutritionGaps(ctx.userId, date(args.date) ?? todayInTimezone(prefs.timezone), 80, prefs.weight_kg, prefs.gender);
+    return nutritionGaps(ctx.userId, date(args.date) ?? todayInTimezone(prefs.timezone), prefs, 80);
   },
 );
 
@@ -313,18 +312,18 @@ const get_ingredient = asTool(
 
 const update_ingredient_nutrition = asTool(
   "update_ingredient_nutrition",
-  "Re-fetch + overwrite an ingredient's nutrition from USDA. Use when the user suspects stored data is wrong or stale.",
+  "Re-fetch + overwrite an ingredient's nutrition from USDA. Clears old nutrient rows first so stale/duplicate slugs are removed. Use when the user suspects stored data is wrong, stale, or has duplicate nutrient entries.",
   {
     type: "object",
     properties: { ingredient_id: { type: "integer" } },
     required: ["ingredient_id"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
     const id = num(args.ingredient_id);
     if (!id) return errShape("bad_request", "ingredient_id required");
     try {
-      const ingredient = await refreshIngredientNutrition(id);
+      const ingredient = await refreshIngredientNutrition(id, ctx.userId);
       return { ingredient };
     } catch (e) {
       if (e instanceof LookupError)
@@ -340,6 +339,7 @@ const list_nutrients = asTool(
   { type: "object", properties: {}, additionalProperties: false },
   async () => {
     const db = getDb();
+    seedNutrients(db); // backfill any bare metadata-only row created mid-session by a USDA import
     const rows = db
       .prepare(
         `SELECT slug, name, unit, category, rdi_value, rdi_source_name
@@ -363,7 +363,7 @@ const list_nutrients = asTool(
 
 const set_user_preferences = asTool(
   "set_user_preferences",
-  "Set the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight (kg), and/or timezone (IANA name, e.g. 'Europe/Oslo' — used to determine 'today'). Pass only the fields you want to change; omit fields to leave them as-is.",
+  "Set the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight (kg), age, height (cm), activity level, and/or timezone (IANA name, e.g. 'Europe/Oslo' — used to determine 'today'). Weight/age/height/gender/activity_level together estimate the user's TDEE (daily calorie need), which drives the energy RDI and the carb/fat/protein AMDR targets — ask for these (briefly, not all at once) if the user wants accurate calorie/macro targets instead of population defaults. Pass only the fields you want to change; omit fields to leave them as-is.",
   {
     type: "object",
     properties: {
@@ -376,8 +376,15 @@ const set_user_preferences = asTool(
       quick_easy: { type: "boolean", description: "Whether the user prefers quick & easy meals." },
       disliked_ingredients: { type: "string", description: "Comma-separated ingredients the user dislikes." },
       notes: { type: "string", description: "Free-text notes (cooking skill, goals, etc.)." },
-      gender: { type: "string", enum: ["male", "female", "other"], description: "Used to inform sex-specific RDI context." },
-      weight_kg: { type: "number", description: "Body weight in kg. Used to scale g/kg RDIs like protein (default 0.8 g/kg/day)." },
+      gender: { type: "string", enum: ["male", "female", "other"], description: "Used for sex-specific RDI targets and TDEE (Mifflin-St Jeor)." },
+      weight_kg: { type: "number", description: "Body weight in kg. Used for g/kg RDIs (protein) and TDEE." },
+      age: { type: "number", description: "Age in years. Used for TDEE." },
+      height_cm: { type: "number", description: "Height in cm. Used for TDEE." },
+      activity_level: {
+        type: "string",
+        enum: ["sedentary", "light", "moderate", "active", "very_active"],
+        description: "sedentary=little/no exercise, light=1-3 days/wk, moderate=3-5 days/wk, active=6-7 days/wk, very_active=physical job or 2x/day training. Used as the TDEE activity multiplier.",
+      },
       timezone: { type: "string", description: "IANA timezone, e.g. 'Europe/Oslo', 'America/New_York'. Used to determine what day is 'today'." },
     },
     additionalProperties: false,
@@ -399,6 +406,15 @@ const set_user_preferences = asTool(
       patch.gender = args.gender as Gender;
     if (typeof args.weight_kg === "number" && args.weight_kg > 0 && args.weight_kg < 500)
       patch.weight_kg = args.weight_kg;
+    if (typeof args.age === "number" && args.age > 0 && args.age < 130)
+      patch.age = Math.round(args.age);
+    if (typeof args.height_cm === "number" && args.height_cm > 50 && args.height_cm < 272)
+      patch.height_cm = args.height_cm;
+    if (
+      typeof args.activity_level === "string" &&
+      ["sedentary", "light", "moderate", "active", "very_active"].includes(args.activity_level)
+    )
+      patch.activity_level = args.activity_level;
     if (typeof args.timezone === "string" && isValidTimezone(args.timezone))
       patch.timezone = args.timezone;
     if (Object.keys(patch).length === 0)
@@ -416,7 +432,7 @@ const set_user_preferences = asTool(
 
 const search_web = asTool(
   "search_web",
-  "Search the web (DuckDuckGo + Brave) for information. Use for meal ideas, nutrition facts, RDI values, or anything the specialized tools don't cover. Returns titles, URLs, and snippets.",
+  "Search the web (DuckDuckGo + Brave) for information — meal ideas, branded/restaurant items, or anything the specialized tools don't cover. Do NOT use this to research nutrient RDI values — use lookup_nutrient_rdi / bootstrap_nutrient_rdis / reevaluate_nutrient_rdi instead; they run a dedicated extraction pass that avoids common mistakes (floor values, unsplit gendered/per-kg targets). Returns titles, URLs, and snippets.",
   {
     type: "object",
     properties: {
@@ -441,7 +457,7 @@ const search_web = asTool(
 
 const web_fetch = asTool(
   "web_fetch",
-  "Fetch readable content from a web page. Use after search_web when you need the full text of a page (e.g. a nutrition article or recipe). Returns the page title and text content (truncated to ~8000 chars).",
+  "Fetch readable content from a web page. Use after search_web when you need the full text of a page (e.g. a recipe or a branded product's nutrition panel). Do NOT use this to research nutrient RDI values (see search_web). Returns the page title and text content (truncated to ~8000 chars).",
   {
     type: "object",
     properties: { url: { type: "string", description: "Full URL to fetch." } },
@@ -484,6 +500,173 @@ const lookup_nutrient_rdi = asTool(
   },
 );
 
+const reevaluate_nutrient_rdi = asTool(
+  "reevaluate_nutrient_rdi",
+  "Force re-evaluation of a nutrient's RDI — fetches multiple authoritative sources (NIH, EFSA, WHO, Mayo Clinic) for consensus and overwrites the stored value. Use when the user says an RDI value seems off, wrong, or outdated, or asks to re-check / re-evaluate it.",
+  {
+    type: "object",
+    properties: {
+      slug_or_name: { type: "string", description: "Nutrient slug (e.g. 'energy') or display name (e.g. 'Energy')." },
+    },
+    required: ["slug_or_name"],
+    additionalProperties: false,
+  },
+  async (args, ctx) => {
+    const name = str(args.slug_or_name);
+    if (!name) return errShape("bad_request", "slug_or_name required");
+    try {
+      const nutrient = await lookupNutrientRdi(name, ctx.userId, { force: true });
+      return { nutrient };
+    } catch (e) {
+      return errShape("not_found", (e as Error).message ?? `couldn't re-evaluate RDI for "${name}"`, "search_web");
+    }
+  },
+);
+
+const bootstrap_nutrient_rdis = asTool(
+  "bootstrap_nutrient_rdis",
+  "Fetch a comprehensive RDI reference table (NIH/EFSA) and fill in RDI values for many nutrients in one shot. Use on a fresh install instead of calling lookup_nutrient_rdi 13 times — much cheaper. Returns how many nutrients were updated and the source URL.",
+  { type: "object", properties: {}, additionalProperties: false },
+  async (_args, ctx) => {
+    try {
+      const result = await bootstrapRdis(ctx.userId);
+      return result;
+    } catch (e) {
+      return errShape("not_found", (e as Error).message ?? "couldn't fetch RDI table", "search_web");
+    }
+  },
+);
+
+const update_nutrient = asTool(
+  "update_nutrient",
+  "Update a nutrient's metadata (display name, category, description), or set an RDI value the USER explicitly told you to use. Do NOT use this to write in an RDI number you found yourself via search_web/web_fetch — call lookup_nutrient_rdi/reevaluate_nutrient_rdi for that instead, they enforce correct extraction. All fields optional except slug — only provided fields are updated.",
+  {
+    type: "object",
+    properties: {
+      slug: { type: "string", description: "The nutrient slug to update (e.g. 'vitamin_b6')." },
+      name: { type: "string", description: "New display name." },
+      category: { type: "string", enum: ["macro", "vitamin", "mineral", "other"] },
+      description: { type: "string", description: "Plain-language explanation." },
+      rdi_value: { type: "number", description: "General-adult daily RDI." },
+      rdi_per_kg_value: { type: "number", description: "Per-kg bodyweight coefficient (e.g. 0.8 for protein)." },
+      rdi_value_male: { type: "number", description: "Male-specific daily RDI." },
+      rdi_value_female: { type: "number", description: "Female-specific daily RDI." },
+      rdi_pct_kcal_min: { type: "number", description: "AMDR low bound, % of daily calories (carb/fat/protein only), e.g. 45 for carbohydrate." },
+      rdi_pct_kcal_max: { type: "number", description: "AMDR high bound, % of daily calories, e.g. 65 for carbohydrate." },
+    },
+    required: ["slug"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const slug = str(args.slug);
+    if (!slug) return errShape("bad_request", "slug required");
+    const db = getDb();
+    const existing = db.prepare(`SELECT slug FROM nutrients WHERE slug = ?`).get(slug);
+    if (!existing) return errShape("not_found", `no nutrient with slug "${slug}"`);
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    const fields: [string, unknown][] = [
+      ["name", args.name ? str(args.name) : undefined],
+      ["category", args.category ? str(args.category) : undefined],
+      ["description", typeof args.description === "string" ? str(args.description) : undefined],
+      ["rdi_value", typeof args.rdi_value === "number" ? args.rdi_value : undefined],
+      ["rdi_per_kg_value", typeof args.rdi_per_kg_value === "number" ? args.rdi_per_kg_value : undefined],
+      ["rdi_value_male", typeof args.rdi_value_male === "number" ? args.rdi_value_male : undefined],
+      ["rdi_value_female", typeof args.rdi_value_female === "number" ? args.rdi_value_female : undefined],
+      ["rdi_pct_kcal_min", typeof args.rdi_pct_kcal_min === "number" ? args.rdi_pct_kcal_min : undefined],
+      ["rdi_pct_kcal_max", typeof args.rdi_pct_kcal_max === "number" ? args.rdi_pct_kcal_max : undefined],
+    ];
+    for (const [col, val] of fields) {
+      if (val !== undefined) {
+        sets.push(`${col} = ?`);
+        vals.push(val);
+      }
+    }
+    if (sets.length === 0) return errShape("bad_request", "no fields to update");
+    vals.push(slug);
+    db.prepare(`UPDATE nutrients SET ${sets.join(", ")} WHERE slug = ?`).run(...vals);
+    const row = db
+      .prepare(
+        `SELECT slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
+                rdi_pct_kcal_min, rdi_pct_kcal_max, rdi_source_url, rdi_source_name
+         FROM nutrients WHERE slug = ?`,
+      )
+      .get(slug);
+    return { nutrient: row };
+  },
+);
+
+const merge_nutrients = asTool(
+  "merge_nutrients",
+  "Merge one nutrient into another: moves all ingredient_nutrients rows from the source slug to the target slug (keeping the target's value where both exist), copies RDI data if the target is missing it, then deletes the source nutrient row. Use to eliminate duplicate nutrient entries (e.g. merge 'vitamin_b_6' into 'vitamin_b6').",
+  {
+    type: "object",
+    properties: {
+      source_slug: { type: "string", description: "The slug to merge FROM (will be deleted)." },
+      target_slug: { type: "string", description: "The slug to merge INTO (will be kept)." },
+    },
+    required: ["source_slug", "target_slug"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const source = str(args.source_slug);
+    const target = str(args.target_slug);
+    if (!source || !target) return errShape("bad_request", "source_slug and target_slug required");
+    if (source === target) return errShape("bad_request", "source and target must differ");
+    const db = getDb();
+    const src = db.prepare(`SELECT slug FROM nutrients WHERE slug = ?`).get(source);
+    if (!src) return errShape("not_found", `no nutrient with slug "${source}"`);
+    const tgt = db.prepare(`SELECT slug FROM nutrients WHERE slug = ?`).get(target);
+    if (!tgt) return errShape("not_found", `no nutrient with slug "${target}"`);
+
+    const tx = db.transaction(() => {
+      // Move ingredient_nutrients: keep target value where both exist.
+      db.prepare(
+        `INSERT OR IGNORE INTO ingredient_nutrients (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
+         SELECT ingredient_id, ?, amount_per_100g, unit, source FROM ingredient_nutrients WHERE nutrient_slug = ?`,
+      ).run(target, source);
+      db.prepare(`DELETE FROM ingredient_nutrients WHERE nutrient_slug = ?`).run(source);
+      // Copy RDI if target is missing it.
+      db.prepare(
+        `UPDATE nutrients SET
+           rdi_value = COALESCE(rdi_value, (SELECT rdi_value FROM nutrients WHERE slug = ?)),
+           rdi_per_kg_value = COALESCE(rdi_per_kg_value, (SELECT rdi_per_kg_value FROM nutrients WHERE slug = ?)),
+           rdi_value_male = COALESCE(rdi_value_male, (SELECT rdi_value_male FROM nutrients WHERE slug = ?)),
+           rdi_value_female = COALESCE(rdi_value_female, (SELECT rdi_value_female FROM nutrients WHERE slug = ?))
+         WHERE slug = ?`,
+      ).run(source, source, source, source, target);
+      db.prepare(`DELETE FROM nutrients WHERE slug = ?`).run(source);
+    });
+    tx();
+    return { ok: true, merged: source, into: target };
+  },
+);
+
+const delete_ingredient_nutrient = asTool(
+  "delete_ingredient_nutrient",
+  "Delete a single nutrient value from an ingredient (e.g. remove a duplicate or incorrect entry). Use when a specific ingredient has a bad nutrient value that should be removed rather than refreshed.",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer" },
+      nutrient_slug: { type: "string", description: "The slug of the nutrient value to remove." },
+    },
+    required: ["ingredient_id", "nutrient_slug"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const ingredientId = num(args.ingredient_id);
+    const slug = str(args.nutrient_slug);
+    if (!ingredientId || !slug) return errShape("bad_request", "ingredient_id and nutrient_slug required");
+    const db = getDb();
+    const info = db
+      .prepare(`DELETE FROM ingredient_nutrients WHERE ingredient_id = ? AND nutrient_slug = ?`)
+      .run(ingredientId, slug);
+    if (info.changes === 0) return errShape("not_found", "no such ingredient_nutrient row");
+    return { ok: true };
+  },
+);
+
 const suggest_meals = asTool(
   "suggest_meals",
   "Suggest meals that cover the user's current nutrient gaps. Reads today's gaps, finds stored ingredients whose nutrients overlap the deficits, searches the web for meal ideas using those ingredients, and returns 1-3 candidates with reasoning. Respects diet/allergies/dislikes. Call get_nutrition_gaps first (or pass gaps yourself) — this tool also calls it if gaps are omitted.",
@@ -497,7 +680,7 @@ const suggest_meals = asTool(
   async (args, ctx) => {
     const prefs = getPreferences(ctx.userId);
     const today = date(args.date) ?? todayInTimezone(prefs.timezone);
-    const gapsResult = nutritionGaps(ctx.userId, today, 80, prefs.weight_kg, prefs.gender);
+    const gapsResult = nutritionGaps(ctx.userId, today, prefs, 80);
     if (gapsResult.gaps.length === 0) {
       return {
         suggestions: [],
@@ -588,6 +771,11 @@ const ALL_TOOLS: ToolDef[] = [
   update_ingredient_nutrition,
   list_nutrients,
   lookup_nutrient_rdi,
+  bootstrap_nutrient_rdis,
+  reevaluate_nutrient_rdi,
+  update_nutrient,
+  merge_nutrients,
+  delete_ingredient_nutrient,
   search_web,
   web_fetch,
   suggest_meals,

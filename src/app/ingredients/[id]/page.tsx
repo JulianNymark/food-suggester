@@ -2,8 +2,9 @@ import { notFound, redirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import Link from "next/link";
 import { getUser } from "@/lib/auth";
-import { getPreferences } from "@/lib/preferences";
+import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
+import { effectiveRdi } from "@/lib/meals";
 
 export default async function IngredientDetailPage({
   params,
@@ -30,7 +31,7 @@ export default async function IngredientDetailPage({
     .prepare(
       `SELECT in_n.nutrient_slug AS slug, in_n.amount_per_100g, in_n.unit,
               n.name, n.category, n.rdi_value, n.rdi_per_kg_value,
-              n.rdi_value_male, n.rdi_value_female, n.description
+              n.rdi_value_male, n.rdi_value_female, n.rdi_pct_kcal_min, n.rdi_pct_kcal_max, n.description
        FROM ingredient_nutrients in_n
        LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
        WHERE in_n.ingredient_id = ?
@@ -46,32 +47,28 @@ export default async function IngredientDetailPage({
       rdi_per_kg_value: number | null;
       rdi_value_male: number | null;
       rdi_value_female: number | null;
+      rdi_pct_kcal_min: number | null;
+      rdi_pct_kcal_max: number | null;
       description: string | null;
     }[];
 
   const nutrientMeta = new Map(rows.map((r) => [r.slug, { description: r.description }]));
+  const tdeeKcal = estimateTdee(prefs);
+  const profile = { weightKg: prefs.weight_kg, gender: prefs.gender, tdeeKcal };
 
   const nutrients = rows.map((r) => {
-    const name = r.name ?? r.slug;
-    let dailyRdi: number | null = null;
-    if (r.rdi_per_kg_value != null && r.rdi_per_kg_value > 0) {
-      dailyRdi = r.rdi_per_kg_value * prefs.weight_kg;
-    } else if (prefs.gender === "male" && r.rdi_value_male != null && r.rdi_value_male > 0) {
-      dailyRdi = r.rdi_value_male;
-    } else if (prefs.gender === "female" && r.rdi_value_female != null && r.rdi_value_female > 0) {
-      dailyRdi = r.rdi_value_female;
-    } else if (r.rdi_value != null && r.rdi_value > 0) {
-      dailyRdi = r.rdi_value;
-    }
+    const dailyRdi = effectiveRdi(r, profile);
     const hasRdi = dailyRdi != null && dailyRdi > 0;
     return {
       slug: r.slug,
-      name,
+      name: r.name ?? r.slug,
       unit: r.unit,
       category: r.category,
       amount: r.amount_per_100g,
       rdi_value: dailyRdi,
       rdi_per_kg_value: r.rdi_per_kg_value,
+      rdi_pct_kcal_min: r.rdi_pct_kcal_min,
+      rdi_pct_kcal_max: r.rdi_pct_kcal_max,
       pct: hasRdi ? Math.round((r.amount_per_100g / dailyRdi!) * 1000) / 10 : null,
     };
   });
@@ -109,6 +106,7 @@ export default async function IngredientDetailPage({
           nutrients={nutrients}
           nutrientMeta={nutrientMeta}
           weightKg={prefs.weight_kg}
+          tdeeKcal={tdeeKcal}
           emptyMessage="No nutrient data stored yet."
         />
       </section>

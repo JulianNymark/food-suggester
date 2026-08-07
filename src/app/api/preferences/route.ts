@@ -15,6 +15,7 @@ const VALID_DIETS = [
 ];
 
 const VALID_GENDERS = ["male", "female", "other"];
+const VALID_ACTIVITY_LEVELS = ["sedentary", "light", "moderate", "active", "very_active"];
 
 export async function GET() {
   try {
@@ -37,6 +38,9 @@ export async function PUT(req: Request) {
           notes?: unknown;
           gender?: unknown;
           weight_kg?: unknown;
+          age?: unknown;
+          height_cm?: unknown;
+          activity_level?: unknown;
           timezone?: unknown;
         }
       | null;
@@ -70,6 +74,33 @@ export async function PUT(req: Request) {
         patch.weight_kg = body.weight_kg;
       } else {
         return apiError(400, "invalid_weight", "weight_kg must be a number between 0 and 500, or null to clear");
+      }
+    }
+    if (body?.age !== undefined) {
+      if (body.age === null) {
+        patch.age = null;
+      } else if (typeof body.age === "number" && body.age > 0 && body.age < 130) {
+        patch.age = Math.round(body.age);
+      } else {
+        return apiError(400, "invalid_age", "age must be a number between 0 and 130, or null to clear");
+      }
+    }
+    if (body?.height_cm !== undefined) {
+      if (body.height_cm === null) {
+        patch.height_cm = null;
+      } else if (typeof body.height_cm === "number" && body.height_cm > 50 && body.height_cm < 272) {
+        patch.height_cm = body.height_cm;
+      } else {
+        return apiError(400, "invalid_height", "height_cm must be a number between 50 and 272, or null to clear");
+      }
+    }
+    if (body?.activity_level !== undefined) {
+      if (body.activity_level === null) {
+        patch.activity_level = null;
+      } else if (typeof body.activity_level === "string" && VALID_ACTIVITY_LEVELS.includes(body.activity_level)) {
+        patch.activity_level = body.activity_level;
+      } else {
+        return apiError(400, "invalid_activity_level", `activity_level must be one of: ${VALID_ACTIVITY_LEVELS.join(", ")}, or null to clear`);
       }
     }
     if (body?.timezone !== undefined) {

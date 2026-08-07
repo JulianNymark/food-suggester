@@ -40,31 +40,35 @@ export async function webSearch(
   opts: { limit?: number; engines?: ("duckduckgo" | "brave")[] } = {},
 ): Promise<SearchResult[]> {
   const limit = Math.min(opts.limit ?? 6, 20);
-  const engines = opts.engines ?? ["duckduckgo", "brave"];
-  const perEngine = Math.max(1, Math.ceil(limit / engines.length));
-  log.debug("websearch.start", { query, engines, limit });
+  const requested = opts.engines ?? ["duckduckgo"];
+  // DuckDuckGo is free + unrate-limited; Brave 429s under load. Use DDG as
+  // the primary and only fall back to Brave when DDG returns too few.
+  const useBrave = requested.includes("brave");
+  log.debug("websearch.start", { query, engines: requested, limit });
 
-  const tasks = engines.map(async (eng) => {
+  async function run(eng: "duckduckgo" | "brave", n: number) {
     try {
-      if (eng === "duckduckgo") return await searchDuckDuckGo(query, perEngine);
-      if (eng === "brave") return await searchBrave(query, perEngine);
+      if (eng === "duckduckgo") return await searchDuckDuckGo(query, n);
+      if (eng === "brave") return await searchBrave(query, n);
       return [];
     } catch (e) {
       log.warn("websearch.engine_error", { engine: eng, error: (e as Error).message });
       return [];
     }
-  });
-  const flat = (await Promise.all(tasks)).flat() as {
-    title: string;
-    url: string;
-    description: string;
-    source: string;
-    engine: string;
-  }[];
+  }
+
+  // Primary: DuckDuckGo (unless the caller explicitly excluded it).
+  let raw = requested.includes("duckduckgo") ? await run("duckduckgo", limit) : [];
+  // Fall back to Brave only if DDG underdelivered (or was excluded).
+  if (raw.length < Math.ceil(limit / 2) && useBrave) {
+    const brave = await run("brave", limit);
+    raw = [...raw, ...brave];
+  }
+
   // Dedupe by URL, trim, cap.
   const seen = new Set<string>();
   const out: SearchResult[] = [];
-  for (const r of flat) {
+  for (const r of raw) {
     if (!r.url || seen.has(r.url)) continue;
     seen.add(r.url);
     out.push({

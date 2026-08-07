@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { NUTRIENT_SEED } from "@/lib/nutrientSeed";
 
 const DATA_DIR = process.env.DATA_DIR ?? "./data";
 const DB_PATH = join(DATA_DIR, "food.db");
@@ -32,6 +33,9 @@ CREATE TABLE IF NOT EXISTS preferences (
   notes                TEXT,
   weight_kg            REAL,        -- body weight; used for g/kg RDIs (e.g. protein). NULL = use default.
   gender               TEXT,        -- male|female|other|NULL (unspecified)
+  age                  INTEGER,     -- years; used for TDEE (Mifflin-St Jeor). NULL = use default.
+  height_cm            REAL,        -- used for TDEE. NULL = use default.
+  activity_level       TEXT,        -- sedentary|light|moderate|active|very_active. NULL = use default.
   timezone             TEXT,        -- IANA tz, e.g. "Europe/Oslo". NULL = UTC.
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -47,6 +51,8 @@ CREATE TABLE IF NOT EXISTS nutrients (
   rdi_per_kg_value REAL,                         -- NULL = flat RDI; else per-kg-bodyweight/day coefficient (e.g. protein 0.8g/kg) — takes precedence over rdi_value when set
   rdi_value_male  REAL,                          -- gender-specific target for adult males; NULL = use rdi_value
   rdi_value_female REAL,                          -- gender-specific target for adult females; NULL = use rdi_value
+  rdi_pct_kcal_min REAL,                         -- AMDR lower bound, % of daily calories (carbs/fat/protein only)
+  rdi_pct_kcal_max REAL,                         -- AMDR upper bound, % of daily calories — takes precedence over rdi_value when rdi_per_kg_value is unset and a TDEE is available
   rdi_source_url  TEXT,
   rdi_source_name TEXT,
   rdi_fetched_at  TEXT,
@@ -158,6 +164,12 @@ function migrate(db: Database.Database) {
   if (!nutrientHas.has("rdi_value_female")) {
     db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_value_female REAL`);
   }
+  if (!nutrientHas.has("rdi_pct_kcal_min")) {
+    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_pct_kcal_min REAL`);
+  }
+  if (!nutrientHas.has("rdi_pct_kcal_max")) {
+    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_pct_kcal_max REAL`);
+  }
 
   const prefCols = db
     .prepare(`PRAGMA table_info(preferences)`)
@@ -168,6 +180,15 @@ function migrate(db: Database.Database) {
   }
   if (!prefHas.has("gender")) {
     db.exec(`ALTER TABLE preferences ADD COLUMN gender TEXT`);
+  }
+  if (!prefHas.has("age")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN age INTEGER`);
+  }
+  if (!prefHas.has("height_cm")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN height_cm REAL`);
+  }
+  if (!prefHas.has("activity_level")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN activity_level TEXT`);
   }
   if (!prefHas.has("timezone")) {
     db.exec(`ALTER TABLE preferences ADD COLUMN timezone TEXT`);
@@ -194,6 +215,67 @@ function migrate(db: Database.Database) {
       `UPDATE nutrients SET unit = ?, rdi_value = ?, rdi_per_kg_value = ? WHERE slug = ?`,
     ).run(baseUnit, rdiValue, rdiPerKg, row.slug);
   }
+
+  seedNutrients(db);
+}
+
+// Fresh install: `nutrients` starts empty and would otherwise force the
+// agent to spend a web-search-and-LLM-extraction round trip re-deriving
+// ~30 well-established DRI values (with hallucination risk) before it can
+// show any %RDI. Seed known-stable values — see nutrientSeed.ts for
+// sourcing. Runs on every boot but only ever fills a genuine gap: inserts
+// a row that doesn't exist yet, or backfills rdi_value on a row that
+// exists but was never actually resolved (rdi_value IS NULL — e.g. the
+// slug got created by a USDA ingredient import before anyone looked up its
+// RDI). Never overwrites a value the agent has since researched or the
+// user has corrected.
+// Exported so call sites that display/list nutrients can self-heal rows
+// created mid-session (e.g. a USDA ingredient import creates a bare
+// metadata-only nutrient row for a macro it's never seen before) — this
+// only runs once at boot otherwise, so a nutrient introduced afterwards
+// would sit with rdi_value NULL until the next restart.
+export function seedNutrients(db: Database.Database) {
+  const now = new Date().toISOString();
+  const insert = db.prepare(
+    `INSERT INTO nutrients
+       (slug, name, unit, category, description, rdi_value, rdi_per_kg_value,
+        rdi_value_male, rdi_value_female, rdi_pct_kcal_min, rdi_pct_kcal_max,
+        rdi_source_url, rdi_source_name, rdi_fetched_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(slug) DO UPDATE SET
+       rdi_value = excluded.rdi_value,
+       rdi_per_kg_value = excluded.rdi_per_kg_value,
+       rdi_value_male = excluded.rdi_value_male,
+       rdi_value_female = excluded.rdi_value_female,
+       rdi_pct_kcal_min = excluded.rdi_pct_kcal_min,
+       rdi_pct_kcal_max = excluded.rdi_pct_kcal_max,
+       rdi_source_url = excluded.rdi_source_url,
+       rdi_source_name = excluded.rdi_source_name,
+       rdi_fetched_at = excluded.rdi_fetched_at,
+       description = COALESCE(nutrients.description, excluded.description)
+     WHERE nutrients.rdi_value IS NULL`,
+  );
+  const insertMany = db.transaction((rows: typeof NUTRIENT_SEED) => {
+    for (const n of rows) {
+      insert.run(
+        n.slug,
+        n.name,
+        n.unit,
+        n.category,
+        n.description,
+        n.rdi_value,
+        n.rdi_per_kg_value,
+        n.rdi_value_male,
+        n.rdi_value_female,
+        n.rdi_pct_kcal_min,
+        n.rdi_pct_kcal_max,
+        n.rdi_source_url,
+        n.rdi_source_name,
+        now,
+      );
+    }
+  });
+  insertMany(NUTRIENT_SEED);
 }
 
 export function getDb(): Database.Database {

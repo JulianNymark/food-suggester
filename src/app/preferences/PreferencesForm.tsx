@@ -12,6 +12,12 @@ type Prefs = {
   gender: string | null;
   weight_kg: number;
   weight_kg_set: boolean;
+  age: number;
+  age_set: boolean;
+  height_cm: number;
+  height_cm_set: boolean;
+  activity_level: string;
+  activity_level_set: boolean;
   timezone: string;
   timezone_set: boolean;
 };
@@ -28,6 +34,14 @@ const DIETS = [
 
 const GENDERS = ["male", "female", "other"];
 
+const ACTIVITY_LEVELS: { value: string; label: string }[] = [
+  { value: "sedentary", label: "Sedentary (little/no exercise)" },
+  { value: "light", label: "Light (exercise 1-3 days/wk)" },
+  { value: "moderate", label: "Moderate (exercise 3-5 days/wk)" },
+  { value: "active", label: "Active (exercise 6-7 days/wk)" },
+  { value: "very_active", label: "Very active (physical job or 2x/day training)" },
+];
+
 export function PreferencesForm({ initial }: { initial: Prefs }) {
   const router = useRouter();
   const [diet, setDiet] = useState(initial.diet ?? "");
@@ -37,6 +51,9 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
   const [notes, setNotes] = useState(initial.notes ?? "");
   const [gender, setGender] = useState(initial.gender ?? "");
   const [weightKg, setWeightKg] = useState(String(initial.weight_kg));
+  const [age, setAge] = useState(String(initial.age));
+  const [heightCm, setHeightCm] = useState(String(initial.height_cm));
+  const [activityLevel, setActivityLevel] = useState(initial.activity_level_set ? initial.activity_level : "");
   const [timezone, setTimezone] = useState(initial.timezone);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -53,6 +70,18 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
       setBusy(false);
       return;
     }
+    const parsedAge = age.trim() ? Number(age) : null;
+    if (parsedAge !== null && (!Number.isFinite(parsedAge) || parsedAge <= 0)) {
+      setErr("Age must be a positive number.");
+      setBusy(false);
+      return;
+    }
+    const parsedHeight = heightCm.trim() ? Number(heightCm) : null;
+    if (parsedHeight !== null && (!Number.isFinite(parsedHeight) || parsedHeight <= 0)) {
+      setErr("Height must be a positive number.");
+      setBusy(false);
+      return;
+    }
     try {
       const res = await fetch("/api/preferences", {
         method: "PUT",
@@ -65,6 +94,9 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
           notes: notes || null,
           gender: gender || null,
           weight_kg: parsedWeight,
+          age: parsedAge,
+          height_cm: parsedHeight,
+          activity_level: activityLevel || null,
           timezone: timezone || null,
         }),
       });
@@ -156,8 +188,10 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
       <hr style={{ border: "none", borderTop: "1px solid var(--border)" }} />
 
       <p className="muted" style={{ fontSize: "0.85rem", margin: 0 }}>
-        Used to personalize RDIs that scale with body weight (e.g. protein, ~0.8g/kg/day)
-        and to make &quot;today&quot; match your local day instead of UTC.
+        Weight, age, height, gender, and activity level estimate your daily calorie
+        need (TDEE) — this drives your energy target and your carb/fat/protein
+        targets (which are a % of calories, not a fixed number). Sensible
+        defaults are used for anything you leave blank.
       </p>
 
       <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -196,6 +230,71 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
           disabled={busy}
           style={{ padding: 6, maxWidth: 160 }}
         />
+      </label>
+
+      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <span>
+          Age{" "}
+          {!initial.age_set && (
+            <span className="muted" style={{ fontSize: "0.8rem" }}>
+              — using default of {initial.age}
+            </span>
+          )}
+        </span>
+        <input
+          type="number"
+          min={1}
+          max={130}
+          value={age}
+          onChange={(e) => setAge(e.target.value)}
+          disabled={busy}
+          style={{ padding: 6, maxWidth: 160 }}
+        />
+      </label>
+
+      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <span>
+          Height (cm){" "}
+          {!initial.height_cm_set && (
+            <span className="muted" style={{ fontSize: "0.8rem" }}>
+              — using default of {initial.height_cm}cm
+            </span>
+          )}
+        </span>
+        <input
+          type="number"
+          min={50}
+          max={272}
+          step="0.1"
+          value={heightCm}
+          onChange={(e) => setHeightCm(e.target.value)}
+          disabled={busy}
+          style={{ padding: 6, maxWidth: 160 }}
+        />
+      </label>
+
+      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <span>
+          Activity level{" "}
+          {!initial.activity_level_set && (
+            <span className="muted" style={{ fontSize: "0.8rem" }}>
+              — using default of moderate
+            </span>
+          )}
+        </span>
+        <select
+          value={activityLevel}
+          onChange={(e) => setActivityLevel(e.target.value)}
+          disabled={busy}
+          style={{ padding: 6, border: "1px solid var(--border)", borderRadius: 6, font: "inherit" }}
+        >
+          <option value="">(not set)</option>
+          {ACTIVITY_LEVELS.map((a) => (
+            <option key={a.value} value={a.value}>
+              {a.label}
+            </option>
+          ))}
+        </select>
       </label>
 
       <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>

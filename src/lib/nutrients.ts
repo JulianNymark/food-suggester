@@ -71,70 +71,6 @@ export function slugify(name: string): string {
     .replace(/^_+|_+$/g, "");
 }
 
-function humanizeName(rawName: string): { name: string; description?: string } {
-  // USDA fatty acid names: "SFA 14:0", "MUFA 18:1", "PUFA 18:2 n-6 cc" etc.
-  const faMatch = rawName.match(/^(SFA|MUFA|PUFA)\s+(\d+:\d+)/);
-  if (faMatch) {
-    const type = faMatch[1];
-    const acid = faMatch[2];
-    const full: Record<string, string> = {
-      SFA: "Saturated fat",
-      MUFA: "Monounsaturated fat",
-      PUFA: "Polyunsaturated fat",
-    };
-    return {
-      name: `${full[type]} (${acid})`,
-      description: `${full[type]} — specific fatty acid ${acid}.`,
-    };
-  }
-  // "Fatty acids, total saturated" → "Saturated fat"
-  if (/fatty acids.*total.*saturated/i.test(rawName))
-    return { name: "Saturated fat", description: "Solid fats — raise LDL cholesterol." };
-  if (/fatty acids.*total.*monounsaturated/i.test(rawName))
-    return { name: "Monounsaturated fat", description: "Healthy fats — olive oil, avocado, nuts." };
-  if (/fatty acids.*total.*polyunsaturated/i.test(rawName))
-    return { name: "Polyunsaturated fat", description: "Essential fats — omega-3 & omega-6." };
-  if (/fatty acids.*total.*trans/i.test(rawName))
-    return { name: "Trans fat", description: "Industrial fats — avoid." };
-
-  // Generic: USDA names are often "Nutrient name, Symbol" (e.g. "Selenium, Se",
-  // "Phosphorus, P"). Use the part before the comma as the display name,
-  // and show the symbol in parentheses if different.
-  const parts = rawName.split(",").map((s) => s.trim());
-  if (parts.length >= 2) {
-    const namePart = parts[0].replace(/^./, (c) => c.toUpperCase());
-    const symbolPart = parts[1];
-    // Only show symbol if it's short (1-2 chars) — it's a chemical symbol
-    if (symbolPart.length <= 2) {
-      return {
-        name: namePart,
-        description: `${namePart} (symbol: ${symbolPart}).`,
-      };
-    }
-    return { name: namePart };
-  }
-  // No comma — just clean it up
-  return { name: rawName.replace(/^./, (c) => c.toUpperCase()) };
-}
-
-export function mapUsdaNutrient(
-  number: string | number,
-  name: string,
-  unitName: string,
-): NutrientMeta {
-  const key = String(number);
-  const known = USDA_TO_SLUG[key];
-  if (known) return known;
-  const { name: humanName, description } = humanizeName(name);
-  return {
-    slug: slugify(name),
-    name: humanName,
-    unit: normalizeUnit(unitName),
-    category: "other",
-    description,
-  };
-}
-
 function normalizeUnit(usdaUnit: string): string {
   const u = usdaUnit.toUpperCase();
   switch (u) {
@@ -148,11 +84,37 @@ function normalizeUnit(usdaUnit: string): string {
   }
 }
 
+// Returns the canonical meta for a known USDA nutrient number, or null if
+// the number isn't in our seed map (caller should batch unknowns for LLM
+// naming via extractNutrientMeta).
+export function mapUsdaNutrient(
+  number: string | number,
+  unitName: string,
+): NutrientMeta | null {
+  const known = USDA_TO_SLUG[String(number)];
+  if (!known) return null;
+  return { ...known, unit: normalizeUnit(unitName) };
+}
+
+// Fallback when LLM naming is unavailable — preserves the raw name as-is
+// (capitalized) rather than algorithmically stripping qualifiers.
+export function fallbackNutrientMeta(
+  rawName: string,
+  unitName: string,
+): NutrientMeta {
+  return {
+    slug: slugify(rawName),
+    name: rawName.replace(/^./, (c) => c.toUpperCase()),
+    unit: normalizeUnit(unitName),
+    category: "other",
+  };
+}
+
 // ---- RDI lookup via web search + LLM extraction ----
 
 import { getDb } from "@/lib/db";
 import { webSearch, webFetch } from "@/lib/websearch";
-import { extractNutrientRdi } from "@/lib/extract";
+import { extractNutrientRdi, extractBatchRdis } from "@/lib/extract";
 
 export type NutrientRow = {
   slug: string;
@@ -163,18 +125,19 @@ export type NutrientRow = {
   rdi_per_kg_value: number | null;
   rdi_value_male: number | null;
   rdi_value_female: number | null;
+  rdi_pct_kcal_min: number | null;
+  rdi_pct_kcal_max: number | null;
   rdi_source_url: string | null;
   rdi_source_name: string | null;
 };
 
+const NUTRIENT_ROW_COLUMNS = `slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
+              rdi_pct_kcal_min, rdi_pct_kcal_max, rdi_source_url, rdi_source_name`;
+
 export function getNutrientBySlug(slug: string): NutrientRow | null {
   const db = getDb();
   const row = db
-    .prepare(
-      `SELECT slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
-              rdi_source_url, rdi_source_name
-       FROM nutrients WHERE slug = ?`,
-    )
+    .prepare(`SELECT ${NUTRIENT_ROW_COLUMNS} FROM nutrients WHERE slug = ?`)
     .get(slug) as NutrientRow | undefined;
   return row ?? null;
 }
@@ -182,55 +145,34 @@ export function getNutrientBySlug(slug: string): NutrientRow | null {
 export function getNutrientByName(name: string): NutrientRow | null {
   const db = getDb();
   const row = db
-    .prepare(
-      `SELECT slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
-              rdi_source_url, rdi_source_name
-       FROM nutrients WHERE name = ? COLLATE NOCASE`,
-    )
+    .prepare(`SELECT ${NUTRIENT_ROW_COLUMNS} FROM nutrients WHERE name = ? COLLATE NOCASE`)
     .get(name) as NutrientRow | undefined;
   return row ?? null;
 }
 
-export async function lookupNutrientRdi(
-  slugOrName: string,
-  userId?: number | null,
-): Promise<NutrientRow> {
-  const slug = slugify(slugOrName);
-  // Existing row?
-  const existing = getNutrientBySlug(slug) ?? getNutrientByName(slugOrName);
-  if (existing && existing.rdi_value != null) return existing;
+const AUTHORITY_RE = /nih|ods|efsa|mayoclinic|who|harvard|medline|healthline|verywell/i;
 
-  // Web search for the RDI.
-  const results = await webSearch(
-    `${slugOrName} recommended daily intake RDI ${existing?.unit ?? ""} adults`,
-    { limit: 6 },
-  );
-  let page: Awaited<ReturnType<typeof webFetch>> | undefined;
-  for (const r of results) {
-    if (/nih|ods|efsa|mayoclinic|who|harvard|medline|healthline|verywell/i.test(r.url)) {
-      try {
-        page = await webFetch(r.url, { maxChars: 8000 });
-        if (page.content && page.content.length > 200) break;
-      } catch {
-        // try next
-      }
-    }
-  }
-
-  const extracted = await extractNutrientRdi(slugOrName, results, page, userId);
-  if (!extracted)
-    throw new Error(
-      `Couldn't find a credible RDI for "${slugOrName}" via web search. Try a more specific name.`,
-    );
-
+// Shared upsert used by both the single-nutrient and batch/bootstrap paths.
+function upsertRdiRow(
+  n: {
+    nutrient_name: string;
+    rdi_value: number;
+    rdi_per_kg_value: number | null;
+    rdi_value_male: number | null;
+    rdi_value_female: number | null;
+    rdi_pct_kcal_min?: number | null;
+    rdi_pct_kcal_max?: number | null;
+    unit: string;
+  },
+  sourceUrl: string,
+  sourceName: string,
+  now: string,
+): string {
   const db = getDb();
-  const finalSlug = slugify(extracted.nutrient_name);
-  const now = new Date().toISOString();
-  // Upsert the nutrient row with the RDI. Gendered columns are nullable —
-  // only filled when the source gave sex-specific targets.
+  const finalSlug = slugify(n.nutrient_name);
   db.prepare(
-    `INSERT INTO nutrients (slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female, rdi_source_url, rdi_source_name, rdi_fetched_at)
-     VALUES (?, ?, ?, 'other', ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO nutrients (slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female, rdi_pct_kcal_min, rdi_pct_kcal_max, rdi_source_url, rdi_source_name, rdi_fetched_at)
+     VALUES (?, ?, ?, 'other', ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(slug) DO UPDATE SET
        name = excluded.name,
        unit = excluded.unit,
@@ -238,20 +180,142 @@ export async function lookupNutrientRdi(
        rdi_per_kg_value = excluded.rdi_per_kg_value,
        rdi_value_male = excluded.rdi_value_male,
        rdi_value_female = excluded.rdi_value_female,
+       rdi_pct_kcal_min = excluded.rdi_pct_kcal_min,
+       rdi_pct_kcal_max = excluded.rdi_pct_kcal_max,
        rdi_source_url = excluded.rdi_source_url,
        rdi_source_name = excluded.rdi_source_name,
        rdi_fetched_at = excluded.rdi_fetched_at`,
   ).run(
     finalSlug,
-    extracted.nutrient_name,
-    extracted.unit,
-    extracted.rdi_value,
-    extracted.rdi_per_kg_value,
-    extracted.rdi_value_male,
-    extracted.rdi_value_female,
-    extracted.source_url,
-    extracted.source_name,
+    n.nutrient_name,
+    n.unit,
+    n.rdi_value,
+    n.rdi_per_kg_value,
+    n.rdi_value_male,
+    n.rdi_value_female,
+    n.rdi_pct_kcal_min ?? null,
+    n.rdi_pct_kcal_max ?? null,
+    sourceUrl,
+    sourceName,
     now,
   );
+  return finalSlug;
+}
+
+export async function lookupNutrientRdi(
+  slugOrName: string,
+  userId?: number | null,
+  opts: { force?: boolean } = {},
+): Promise<NutrientRow> {
+  const slug = slugify(slugOrName);
+  // Existing row?
+  const existing = getNutrientBySlug(slug) ?? getNutrientByName(slugOrName);
+  if (existing && existing.rdi_value != null && !opts.force) return existing;
+
+  // Web search for the RDI.
+  const results = await webSearch(
+    `${slugOrName} recommended daily intake RDI ${existing?.unit ?? ""} adults`,
+    { limit: 8 },
+  );
+
+  // Fetch up to 3 authoritative pages for consensus.
+  const pages: Awaited<ReturnType<typeof webFetch>>[] = [];
+  for (const r of results) {
+    if (AUTHORITY_RE.test(r.url)) {
+      try {
+        const p = await webFetch(r.url, { maxChars: 8000 });
+        if (p.content && p.content.length > 200) {
+          pages.push(p);
+          if (pages.length >= 3) break;
+        }
+      } catch {
+        // try next
+      }
+    }
+  }
+
+  // Reference pages (esp. IOM/DRI chapters) routinely cover several
+  // nutrients in one article (e.g. a "macronutrients" chapter has sections
+  // for carbs, fat, protein, fiber). Run the batch extractor against
+  // whatever we fetched instead of asking only about `slugOrName` — any
+  // other currently-unknown nutrient mentioned on the same page gets filled
+  // in for free, for the cost of one extra JSON field in the same LLM call.
+  const batch = await extractBatchRdis(results, pages, userId);
+  const targetSlug = slugify(slugOrName);
+  const targetFromBatch = batch?.nutrients.find(
+    (n) => slugify(n.nutrient_name) === targetSlug,
+  );
+
+  // Fall back to the single-nutrient extractor if the batch pass missed the
+  // one nutrient we actually need (e.g. it was on a page the batch prompt
+  // under-weighted).
+  const extracted =
+    targetFromBatch ??
+    (await extractNutrientRdi(slugOrName, results, pages, userId));
+  if (!extracted)
+    throw new Error(
+      `Couldn't find a credible RDI for "${slugOrName}" via web search. Try a more specific name.`,
+    );
+
+  const now = new Date().toISOString();
+  const sourceUrl = batch?.source_url ?? (extracted as { source_url?: string }).source_url ?? "";
+  const sourceName = batch?.source_name ?? (extracted as { source_name?: string }).source_name ?? "";
+
+  // Store every incidental nutrient the batch pass found, but don't clobber
+  // an already-known value with a lower-confidence incidental read — only
+  // fill nutrients that are still unknown. The explicitly requested nutrient
+  // always gets written (that's the whole point of the call).
+  if (batch) {
+    for (const n of batch.nutrients) {
+      const nSlug = slugify(n.nutrient_name);
+      if (nSlug === targetSlug) continue; // handled below
+      const other = getNutrientBySlug(nSlug);
+      if (other && other.rdi_value != null) continue; // don't overwrite known values incidentally
+      upsertRdiRow(n, batch.source_url, batch.source_name, now);
+    }
+  }
+
+  const finalSlug = upsertRdiRow(extracted, sourceUrl, sourceName, now);
   return getNutrientBySlug(finalSlug)!;
+}
+
+// Batch bootstrap: fetch a comprehensive RDI reference table, extract many
+// nutrients in one LLM call, upsert all. Much cheaper than per-nutrient
+// web searches. Returns count of nutrients updated.
+export async function bootstrapRdis(
+  userId?: number | null,
+): Promise<{ updated: number; source: string }> {
+  // Search for comprehensive RDI tables that list many nutrients on one page.
+  const results = await webSearch(
+    "recommended daily intake RDI table all vitamins minerals adults NIH 2026",
+    { limit: 8 },
+  );
+
+  // Fetch up to 3 authoritative pages.
+  const pages: Awaited<ReturnType<typeof webFetch>>[] = [];
+  for (const r of results) {
+    if (AUTHORITY_RE.test(r.url)) {
+      try {
+        const p = await webFetch(r.url, { maxChars: 12000 });
+        if (p.content && p.content.length > 500) {
+          pages.push(p);
+          if (pages.length >= 3) break;
+        }
+      } catch {
+        // try next
+      }
+    }
+  }
+
+  const batch = await extractBatchRdis(results, pages, userId);
+  if (!batch) return { updated: 0, source: "" };
+
+  const now = new Date().toISOString();
+  let updated = 0;
+  for (const n of batch.nutrients) {
+    if (!slugify(n.nutrient_name)) continue;
+    upsertRdiRow(n, batch.source_url, batch.source_name, now);
+    updated++;
+  }
+  return { updated, source: batch.source_url };
 }

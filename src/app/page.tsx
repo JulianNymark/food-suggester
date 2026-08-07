@@ -26,7 +26,7 @@ export default async function Home() {
     ).map((n) => [n.slug, n]),
   );
 
-  const summary = nutritionSummary(me.id, today, prefs.weight_kg, prefs.gender);
+  const summary = nutritionSummary(me.id, today, prefs);
   const usdaQuota = getApiQuota("usda");
   const llmGlobal = getLlmUsageTotals();
   const llmMine = getLlmUsageTotalsForUser(me.id);
@@ -50,8 +50,7 @@ export default async function Home() {
         </p>
       </section>
 
-      <section className="card" style={{ marginTop: "1rem" }}>
-        <h2>Chat</h2>
+      <section className="card" style={{ marginTop: "1.25rem" }}>
         <Chat />
       </section>
 
@@ -73,6 +72,7 @@ export default async function Home() {
           nutrients={summary.nutrients}
           nutrientMeta={nutrientMeta}
           weightKg={prefs.weight_kg}
+          tdeeKcal={summary.tdee_kcal}
           emptyMessage="Nothing logged today. Tell the agent what you ate — nutrition appears here once it has looked up the ingredients."
         />
       </section>

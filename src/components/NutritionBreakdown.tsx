@@ -13,6 +13,8 @@ export type BreakdownNutrient = {
   amount: number;
   rdi_value: number | null;
   rdi_per_kg_value?: number | null;
+  rdi_pct_kcal_min?: number | null;
+  rdi_pct_kcal_max?: number | null;
   pct: number | null;
 };
 
@@ -20,20 +22,26 @@ function NutrientRow({
   n,
   description,
   weightKg,
+  tdeeKcal,
+  compact,
 }: {
   n: BreakdownNutrient;
   description?: string | null;
   weightKg?: number;
+  tdeeKcal?: number;
+  compact?: boolean;
 }) {
   const hasRdi = n.rdi_value != null && n.rdi_value > 0;
   const over = n.pct != null && n.pct > 100;
-  const scaled = n.rdi_per_kg_value != null && n.rdi_per_kg_value > 0;
+  const scaledPerKg = n.rdi_per_kg_value != null && n.rdi_per_kg_value > 0;
+  const scaledPctKcal =
+    !scaledPerKg && n.rdi_pct_kcal_min != null && n.rdi_pct_kcal_max != null;
   return (
-    <div className="nutri-row">
-      <div className="nutri-label">
+    <div className="nutri-row" style={compact ? { marginBottom: "0.35rem" } : undefined}>
+      <div className="nutri-label" style={compact ? { fontSize: "0.85rem", marginBottom: "0.1rem" } : undefined}>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
           {n.name}
-          <InfoButton label={n.name} description={description} />
+          {!compact && <InfoButton label={n.name} description={description} />}
         </span>
         <span>
           {n.amount} {n.unit}
@@ -42,16 +50,27 @@ function NutrientRow({
       </div>
       {hasRdi ? (
         <>
-          <progress className={over ? "over" : ""} value={Math.min(n.pct!, 100)} max={100} />
-          {scaled && weightKg != null && (
+          <progress
+            className={over ? "over" : ""}
+            value={Math.min(n.pct!, 100)}
+            max={100}
+            style={compact ? { height: "6px" } : undefined}
+          />
+          {scaledPerKg && weightKg != null && (
             <div className="muted" style={{ fontSize: "0.75rem", marginTop: 2 }}>
               RDI scaled to your weight: {n.rdi_per_kg_value} {n.unit}/kg × {weightKg}kg ≈{" "}
               {Math.round(n.rdi_value! * 10) / 10} {n.unit}
             </div>
           )}
+          {scaledPctKcal && tdeeKcal != null && (
+            <div className="muted" style={{ fontSize: "0.75rem", marginTop: 2 }}>
+              {n.rdi_pct_kcal_min}-{n.rdi_pct_kcal_max}% of your ~{tdeeKcal} kcal/day (AMDR) ≈{" "}
+              {Math.round(n.rdi_value! * 10) / 10} {n.unit}
+            </div>
+          )}
         </>
       ) : (
-        <div className="muted" style={{ fontSize: "0.85rem" }}>
+        <div className="muted" style={{ fontSize: compact ? "0.75rem" : "0.85rem" }}>
           RDI unknown — agent will look it up
         </div>
       )}
@@ -63,11 +82,15 @@ export function NutritionBreakdown({
   nutrients,
   nutrientMeta,
   weightKg,
+  tdeeKcal,
+  compact,
   emptyMessage = "No nutrition data yet.",
 }: {
   nutrients: BreakdownNutrient[];
   nutrientMeta?: Map<string, { description?: string | null }>;
   weightKg?: number;
+  tdeeKcal?: number;
+  compact?: boolean;
   emptyMessage?: string;
 }) {
   if (nutrients.length === 0) {
@@ -90,6 +113,8 @@ export function NutritionBreakdown({
           n={n}
           description={nutrientMeta?.get(n.slug)?.description}
           weightKg={weightKg}
+          tdeeKcal={tdeeKcal}
+          compact={compact}
         />
       ))}
 
@@ -113,6 +138,8 @@ export function NutritionBreakdown({
                     n={n}
                     description={nutrientMeta?.get(n.slug)?.description}
                     weightKg={weightKg}
+                    tdeeKcal={tdeeKcal}
+                    compact={compact}
                   />
                 ))}
               </div>

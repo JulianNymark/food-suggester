@@ -89,10 +89,10 @@ export function Chat() {
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ maxHeight: "60vh", overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ maxHeight: "55vh", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
         {messages.length === 0 && (
-          <p className="muted" style={{ fontSize: "0.9rem" }}>
+          <p className="muted" style={{ fontSize: "0.9rem", padding: "0.5rem 0" }}>
             Tell the agent what you ate, ask what you&apos;re short on, or ask it
             to suggest a meal. e.g. &ldquo;today i had a bowl of chana masala and
             two chapatis&rdquo;.
@@ -107,8 +107,9 @@ export function Chat() {
               background: m.role === "user" ? "var(--primary)" : "var(--card)",
               color: m.role === "user" ? "var(--primary-foreground)" : "var(--foreground)",
               border: "1px solid var(--border)",
-              borderRadius: 8,
-              padding: "8px 12px",
+              borderRadius: 12,
+              padding: "10px 14px",
+              lineHeight: 1.5,
             }}
           >
             <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
@@ -152,8 +153,8 @@ export function Chat() {
             }
           }}
           placeholder={"Message the dietitian… (Enter to send, Shift+Enter for a new line)\ne.g. today i had oats with banana for breakfast, a chicken salad for lunch, and two chapatis with dal for dinner"}
-          rows={8}
-          style={{ width: "100%", minHeight: "300px", resize: "vertical", font: "inherit" }}
+          rows={4}
+          style={{ width: "100%", minHeight: "120px", resize: "vertical" }}
           disabled={busy}
           maxLength={8000}
         />

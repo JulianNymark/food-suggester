@@ -7,7 +7,7 @@ import {
 } from "@/lib/ingredients";
 import { log } from "@/lib/log";
 import { todayInTimezone, isoNow } from "@/lib/time";
-import { DEFAULT_WEIGHT_KG, type Gender } from "@/lib/preferences";
+import { estimateTdee, type Gender, type UserPreferences } from "@/lib/preferences";
 
 // ---- types ----
 
@@ -37,14 +37,17 @@ export type NutrientTotal = {
   unit: string;
   category: string | null;
   amount: number;
-  rdi_value: number | null; // effective daily RDI, already scaled to body weight if per-kg-based
-  rdi_per_kg_value: number | null; // raw g/kg-bodyweight coefficient, present when rdi_value was scaled
+  rdi_value: number | null; // effective daily RDI, already scaled to body weight / TDEE if per-kg or AMDR-based
+  rdi_per_kg_value: number | null; // raw g/kg-bodyweight coefficient, present when rdi_value was scaled that way
+  rdi_pct_kcal_min: number | null; // AMDR low bound (% of calories), present when rdi_value was scaled from TDEE
+  rdi_pct_kcal_max: number | null; // AMDR high bound (% of calories)
   pct: number | null; // null when RDI unknown
 };
 
 export type DaySummary = {
   date: string;
   meal_count: number;
+  tdee_kcal: number; // estimated TDEE used for this summary's energy RDI + AMDR macro targets
   nutrients: NutrientTotal[];
 };
 
@@ -328,32 +331,60 @@ export function deleteMeal(userId: number, mealId: number): void {
 
 // ---- nutrition summary for a day ----
 
+const RDI_COLUMNS = `n.rdi_value AS rdi_value,
+              n.rdi_per_kg_value AS rdi_per_kg_value,
+              n.rdi_value_male AS rdi_value_male,
+              n.rdi_value_female AS rdi_value_female,
+              n.rdi_pct_kcal_min AS rdi_pct_kcal_min,
+              n.rdi_pct_kcal_max AS rdi_pct_kcal_max`;
+
+export type RdiRow = {
+  slug: string;
+  rdi_value: number | null;
+  rdi_per_kg_value: number | null;
+  rdi_value_male: number | null;
+  rdi_value_female: number | null;
+  rdi_pct_kcal_min: number | null;
+  rdi_pct_kcal_max: number | null;
+};
+
+// Macros whose DRI is expressed as a % of daily calories (AMDR) rather than
+// a flat gram target — used to convert rdi_pct_kcal_* into grams via TDEE.
+const KCAL_PER_GRAM: Record<string, number> = { carbohydrate: 4, fat: 9, protein: 4 };
+
 // Resolve the daily RDI to compare against. Precedence:
-//   1. per-kg-bodyweight coefficient (e.g. protein 0.8 g/kg) × weight
-//   2. gender-specific target (male/female) when the user set that gender
-//   3. general-adult / average rdi_value (fallback for "other"/unset)
-function effectiveRdi(
-  rdiValue: number | null,
-  rdiPerKg: number | null,
-  weightKg: number,
-  gender?: Gender | null,
-  rdiValueMale?: number | null,
-  rdiValueFemale?: number | null,
-): number | null {
-  if (rdiPerKg != null && rdiPerKg > 0) return rdiPerKg * weightKg;
-  if (gender === "male" && rdiValueMale != null && rdiValueMale > 0) return rdiValueMale;
-  if (gender === "female" && rdiValueFemale != null && rdiValueFemale > 0) return rdiValueFemale;
-  if (rdiValue != null && rdiValue > 0) return rdiValue;
+//   1. "energy" is always the user's own estimated TDEE — a flat
+//      2000kcal label reference isn't a personalized calorie target.
+//   2. per-kg-bodyweight coefficient (e.g. protein 0.8 g/kg) × weight —
+//      an established flat-per-kg RDA takes priority over the broader
+//      AMDR % range for the same nutrient (protein has both).
+//   3. AMDR (% of calories) converted to grams via TDEE — the correct DRI
+//      form for carbs/fat (and protein, when no per-kg value is stored).
+//   4. gender-specific target (male/female) when the user set that gender
+//   5. general-adult / average rdi_value (fallback for "other"/unset)
+export function effectiveRdi(row: RdiRow, profile: { weightKg: number; gender?: Gender | null; tdeeKcal: number }): number | null {
+  if (row.slug === "energy") return profile.tdeeKcal;
+  if (row.rdi_per_kg_value != null && row.rdi_per_kg_value > 0) {
+    return Math.round(row.rdi_per_kg_value * profile.weightKg * 10) / 10;
+  }
+  const kcalPerGram = KCAL_PER_GRAM[row.slug];
+  if (row.rdi_pct_kcal_min != null && row.rdi_pct_kcal_max != null && kcalPerGram) {
+    const midPct = (row.rdi_pct_kcal_min + row.rdi_pct_kcal_max) / 2;
+    return Math.round((profile.tdeeKcal * (midPct / 100)) / kcalPerGram * 10) / 10;
+  }
+  if (profile.gender === "male" && row.rdi_value_male != null && row.rdi_value_male > 0) return row.rdi_value_male;
+  if (profile.gender === "female" && row.rdi_value_female != null && row.rdi_value_female > 0) return row.rdi_value_female;
+  if (row.rdi_value != null && row.rdi_value > 0) return row.rdi_value;
   return null;
 }
 
 export function nutritionSummary(
   userId: number,
   date: string = todayInTimezone(),
-  weightKg: number = DEFAULT_WEIGHT_KG,
-  gender?: Gender | null,
+  prefs: UserPreferences,
 ): DaySummary {
   const db = getDb();
+  const profile = { weightKg: prefs.weight_kg, gender: prefs.gender, tdeeKcal: estimateTdee(prefs) };
   // Sum amount_per_100g * grams/100 across all meal_items of meals eaten on
   // `date` (prefix match on the YYYY-MM-DD part of eaten_at — the caller
   // resolves `date` in the user's own timezone via todayInTimezone()).
@@ -363,10 +394,7 @@ export function nutritionSummary(
               n.name AS name,
               n.unit AS unit,
               n.category AS category,
-              n.rdi_value AS rdi_value,
-              n.rdi_per_kg_value AS rdi_per_kg_value,
-              n.rdi_value_male AS rdi_value_male,
-              n.rdi_value_female AS rdi_value_female,
+              ${RDI_COLUMNS},
               SUM(in_n.amount_per_100g * mi.grams / 100.0) AS amount
        FROM meals m
        JOIN meal_items mi ON mi.meal_id = m.id
@@ -376,17 +404,7 @@ export function nutritionSummary(
        GROUP BY in_n.nutrient_slug
        ORDER BY n.category, n.name`,
     )
-    .all(userId, date) as {
-    slug: string;
-    name: string | null;
-    unit: string;
-    category: string | null;
-    rdi_value: number | null;
-    rdi_per_kg_value: number | null;
-    rdi_value_male: number | null;
-    rdi_value_female: number | null;
-    amount: number;
-  }[];
+    .all(userId, date) as (RdiRow & { name: string | null; unit: string; category: string | null; amount: number })[];
 
   const mealCount = (
     db
@@ -398,7 +416,7 @@ export function nutritionSummary(
   ).c;
 
   const nutrients: NutrientTotal[] = rows.map((r) => {
-    const rdi = effectiveRdi(r.rdi_value, r.rdi_per_kg_value, weightKg, gender, r.rdi_value_male, r.rdi_value_female);
+    const rdi = effectiveRdi(r, profile);
     return {
       slug: r.slug,
       name: r.name ?? r.slug,
@@ -407,11 +425,13 @@ export function nutritionSummary(
       amount: Math.round(r.amount * 1000) / 1000,
       rdi_value: rdi,
       rdi_per_kg_value: r.rdi_per_kg_value,
+      rdi_pct_kcal_min: r.rdi_pct_kcal_min,
+      rdi_pct_kcal_max: r.rdi_pct_kcal_max,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
 
-  return { date, meal_count: mealCount, nutrients };
+  return { date, meal_count: mealCount, tdee_kcal: profile.tdeeKcal, nutrients };
 }
 
 // ---- gaps: nutrients under 80% RDI, sorted by deficit ----
@@ -429,12 +449,11 @@ export type NutrientGap = {
 
 export function nutritionGaps(
   userId: number,
-  date: string = todayInTimezone(),
-  threshold = 80,
-  weightKg: number = DEFAULT_WEIGHT_KG,
-  gender?: Gender | null,
+  date: string,
+  prefs: UserPreferences,
+  threshold: number = 80,
 ): { date: string; threshold: number; gaps: NutrientGap[]; has_rdi: boolean } {
-  const summary = nutritionSummary(userId, date, weightKg, gender);
+  const summary = nutritionSummary(userId, date, prefs);
   const hasRdi = summary.nutrients.some(
     (n) => n.rdi_value != null && n.rdi_value > 0,
   );
@@ -462,20 +481,17 @@ export function nutritionGaps(
 export function mealNutrition(
   userId: number,
   mealId: number,
-  weightKg: number = DEFAULT_WEIGHT_KG,
-  gender?: Gender | null,
+  prefs: UserPreferences,
 ): NutrientTotal[] {
   const db = getDb();
+  const profile = { weightKg: prefs.weight_kg, gender: prefs.gender, tdeeKcal: estimateTdee(prefs) };
   const rows = db
     .prepare(
       `SELECT in_n.nutrient_slug AS slug,
               n.name AS name,
               n.unit AS unit,
               n.category AS category,
-              n.rdi_value AS rdi_value,
-              n.rdi_per_kg_value AS rdi_per_kg_value,
-              n.rdi_value_male AS rdi_value_male,
-              n.rdi_value_female AS rdi_value_female,
+              ${RDI_COLUMNS},
               SUM(in_n.amount_per_100g * mi.grams / 100.0) AS amount
        FROM meals m
        JOIN meal_items mi ON mi.meal_id = m.id
@@ -485,19 +501,9 @@ export function mealNutrition(
        GROUP BY in_n.nutrient_slug
        ORDER BY n.category, n.name`,
     )
-    .all(mealId, userId) as {
-    slug: string;
-    name: string | null;
-    unit: string;
-    category: string | null;
-    rdi_value: number | null;
-    rdi_per_kg_value: number | null;
-    rdi_value_male: number | null;
-    rdi_value_female: number | null;
-    amount: number;
-  }[];
+    .all(mealId, userId) as (RdiRow & { name: string | null; unit: string; category: string | null; amount: number })[];
   return rows.map((r) => {
-    const rdi = effectiveRdi(r.rdi_value, r.rdi_per_kg_value, weightKg, gender, r.rdi_value_male, r.rdi_value_female);
+    const rdi = effectiveRdi(r, profile);
     return {
       slug: r.slug,
       name: r.name ?? r.slug,
@@ -506,9 +512,85 @@ export function mealNutrition(
       amount: Math.round(r.amount * 1000) / 1000,
       rdi_value: rdi,
       rdi_per_kg_value: r.rdi_per_kg_value,
+      rdi_pct_kcal_min: r.rdi_pct_kcal_min,
+      rdi_pct_kcal_max: r.rdi_pct_kcal_max,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
+}
+
+// ---- per-day nutrition for a date range (charts) ----
+
+export type DayNutrition = {
+  date: string;
+  meals: number;
+  nutrients: {
+    slug: string;
+    name: string;
+    unit: string;
+    category: string | null;
+    amount: number;
+    rdi: number | null;
+    pct: number | null;
+  }[];
+};
+
+export function nutritionByDayRange(
+  userId: number,
+  fromDate: string,
+  toDate: string,
+  prefs: UserPreferences,
+): DayNutrition[] {
+  const db = getDb();
+  const profile = { weightKg: prefs.weight_kg, gender: prefs.gender, tdeeKcal: estimateTdee(prefs) };
+  const rows = db
+    .prepare(
+      `SELECT substr(m.eaten_at, 1, 10) AS date,
+              in_n.nutrient_slug AS slug,
+              n.name AS name,
+              n.unit AS unit,
+              n.category AS category,
+              ${RDI_COLUMNS},
+              SUM(in_n.amount_per_100g * mi.grams / 100.0) AS amount
+       FROM meals m
+       JOIN meal_items mi ON mi.meal_id = m.id
+       JOIN ingredient_nutrients in_n ON in_n.ingredient_id = mi.ingredient_id
+       LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
+       WHERE m.user_id = ? AND substr(m.eaten_at, 1, 10) >= ? AND substr(m.eaten_at, 1, 10) <= ?
+       GROUP BY substr(m.eaten_at, 1, 10), in_n.nutrient_slug
+       ORDER BY date, n.category, n.name`,
+    )
+    .all(userId, fromDate, toDate) as (RdiRow & { date: string; name: string | null; unit: string; category: string | null; amount: number })[];
+
+  const mealCounts = db
+    .prepare(
+      `SELECT substr(eaten_at, 1, 10) AS date, COUNT(*) AS meals
+       FROM meals
+       WHERE user_id = ? AND substr(eaten_at, 1, 10) >= ? AND substr(eaten_at, 1, 10) <= ?
+       GROUP BY date`,
+    )
+    .all(userId, fromDate, toDate) as { date: string; meals: number }[];
+
+  const mealMap = new Map(mealCounts.map((m) => [m.date, m.meals]));
+  const dayMap = new Map<string, DayNutrition>();
+  for (const r of rows) {
+    let day = dayMap.get(r.date);
+    if (!day) {
+      day = { date: r.date, meals: mealMap.get(r.date) ?? 0, nutrients: [] };
+      dayMap.set(r.date, day);
+    }
+    const rdi = effectiveRdi(r, profile);
+    day.nutrients.push({
+      slug: r.slug,
+      name: r.name ?? r.slug,
+      unit: r.unit,
+      category: r.category,
+      amount: Math.round(r.amount * 1000) / 1000,
+      rdi,
+      pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
+    });
+  }
+  return [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 // ---- error type ----
