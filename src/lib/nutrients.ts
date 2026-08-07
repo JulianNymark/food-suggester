@@ -147,3 +147,98 @@ function normalizeUnit(usdaUnit: string): string {
     default: return usdaUnit;
   }
 }
+
+// ---- RDI lookup via web search + LLM extraction ----
+
+import { getDb } from "@/lib/db";
+import { webSearch, webFetch } from "@/lib/websearch";
+import { extractNutrientRdi } from "@/lib/extract";
+
+export type NutrientRow = {
+  slug: string;
+  name: string;
+  unit: string;
+  category: string | null;
+  rdi_value: number | null;
+  rdi_source_url: string | null;
+  rdi_source_name: string | null;
+};
+
+export function getNutrientBySlug(slug: string): NutrientRow | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT slug, name, unit, category, rdi_value, rdi_source_url, rdi_source_name
+       FROM nutrients WHERE slug = ?`,
+    )
+    .get(slug) as NutrientRow | undefined;
+  return row ?? null;
+}
+
+export function getNutrientByName(name: string): NutrientRow | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT slug, name, unit, category, rdi_value, rdi_source_url, rdi_source_name
+       FROM nutrients WHERE name = ? COLLATE NOCASE`,
+    )
+    .get(name) as NutrientRow | undefined;
+  return row ?? null;
+}
+
+export async function lookupNutrientRdi(
+  slugOrName: string,
+): Promise<NutrientRow> {
+  const slug = slugify(slugOrName);
+  // Existing row?
+  const existing = getNutrientBySlug(slug) ?? getNutrientByName(slugOrName);
+  if (existing && existing.rdi_value != null) return existing;
+
+  // Web search for the RDI.
+  const results = await webSearch(
+    `${slugOrName} recommended daily intake RDI ${existing?.unit ?? ""} adults`,
+    { limit: 6 },
+  );
+  let page: Awaited<ReturnType<typeof webFetch>> | undefined;
+  for (const r of results) {
+    if (/nih|ods|efsa|mayoclinic|who|harvard|medline|healthline|verywell/i.test(r.url)) {
+      try {
+        page = await webFetch(r.url, { maxChars: 8000 });
+        if (page.content && page.content.length > 200) break;
+      } catch {
+        // try next
+      }
+    }
+  }
+
+  const extracted = await extractNutrientRdi(slugOrName, results, page);
+  if (!extracted)
+    throw new Error(
+      `Couldn't find a credible RDI for "${slugOrName}" via web search. Try a more specific name.`,
+    );
+
+  const db = getDb();
+  const finalSlug = slugify(extracted.nutrient_name);
+  const now = new Date().toISOString();
+  // Upsert the nutrient row with the RDI.
+  db.prepare(
+    `INSERT INTO nutrients (slug, name, unit, category, rdi_value, rdi_source_url, rdi_source_name, rdi_fetched_at)
+     VALUES (?, ?, ?, 'other', ?, ?, ?, ?)
+     ON CONFLICT(slug) DO UPDATE SET
+       name = excluded.name,
+       unit = excluded.unit,
+       rdi_value = excluded.rdi_value,
+       rdi_source_url = excluded.rdi_source_url,
+       rdi_source_name = excluded.rdi_source_name,
+       rdi_fetched_at = excluded.rdi_fetched_at`,
+  ).run(
+    finalSlug,
+    extracted.nutrient_name,
+    extracted.unit,
+    extracted.rdi_value,
+    extracted.source_url,
+    extracted.source_name,
+    now,
+  );
+  return getNutrientBySlug(finalSlug)!;
+}

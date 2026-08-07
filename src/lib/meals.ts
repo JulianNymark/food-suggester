@@ -1,0 +1,486 @@
+import { getDb } from "@/lib/db";
+import { callForJson } from "@/lib/llm";
+import {
+  getIngredientByName,
+  lookupIngredient,
+  LookupError,
+} from "@/lib/ingredients";
+import { log } from "@/lib/log";
+
+// ---- types ----
+
+export type MealItem = {
+  id: number;
+  meal_id: number;
+  ingredient_id: number;
+  ingredient_name: string;
+  grams: number;
+  portion_text: string | null;
+};
+
+export type Meal = {
+  id: number;
+  user_id: number;
+  description: string;
+  eaten_at: string;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+  items: MealItem[];
+};
+
+export type NutrientTotal = {
+  slug: string;
+  name: string;
+  unit: string;
+  category: string | null;
+  amount: number;
+  rdi_value: number | null;
+  pct: number | null; // null when RDI unknown
+};
+
+export type DaySummary = {
+  date: string;
+  meal_count: number;
+  nutrients: NutrientTotal[];
+};
+
+export type BreakdownItem = {
+  ingredient_name: string;
+  grams: number;
+  portion_text: string;
+};
+
+// ---- helpers ----
+
+function todayUtc(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function isoNow(): string {
+  return new Date().toISOString();
+}
+
+function rowToMeal(row: {
+  id: number;
+  user_id: number;
+  description: string;
+  eaten_at: string;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}): Meal {
+  const db = getDb();
+  const items = db
+    .prepare(
+      `SELECT mi.id, mi.meal_id, mi.ingredient_id, i.name AS ingredient_name,
+              mi.grams, mi.portion_text
+       FROM meal_items mi
+       JOIN ingredients i ON i.id = mi.ingredient_id
+       WHERE mi.meal_id = ?
+       ORDER BY mi.id`,
+    )
+    .all(row.id) as MealItem[];
+  return { ...row, items };
+}
+
+// Get or create an ingredient row for a breakdown item. Tries the DB, then
+// USDA lookup. If USDA misses, creates a stub so the meal still stores — the
+// agent (or user) can refresh it later. Never throws for a missing ingredient.
+async function ensureIngredient(name: string): Promise<number> {
+  const existing = getIngredientByName(name);
+  if (existing) return existing.id;
+  try {
+    const fresh = await lookupIngredient(name);
+    return fresh.id;
+  } catch (e) {
+    if (e instanceof LookupError) {
+      // USDA miss — store a stub so the meal still records. Source marks it
+      // as unresolved; the agent can refresh it via update_ingredient_nutrition.
+      const db = getDb();
+      const info = db
+        .prepare(
+          `INSERT OR IGNORE INTO ingredients (name, source, last_verified_at)
+           VALUES (?, 'unresolved', NULL)`,
+        )
+        .run(name) as { lastInsertRowid: number | bigint };
+      const row = getIngredientByName(name);
+      return row?.id ?? Number(info.lastInsertRowid);
+    }
+    throw e;
+  }
+}
+
+// ---- breakdown_meal (LLM-only, no storage) ----
+
+const BREAKDOWN_TOOL = {
+  name: "record_breakdown",
+  description:
+    "Record the ingredient breakdown of a meal. Call this exactly once with every distinct ingredient and an estimated weight in grams.",
+  schema: {
+    type: "object",
+    properties: {
+      items: {
+        type: "array",
+        description: "One entry per distinct ingredient in the meal.",
+        items: {
+          type: "object",
+          properties: {
+            ingredient_name: {
+              type: "string",
+              description:
+                "Generic ingredient name a nutrition database would recognize, e.g. 'chickpeas' (not 'chana'), 'chicken breast' (not 'the meat').",
+            },
+            grams: {
+              type: "number",
+              description: "Estimated weight in grams for this ingredient in this meal.",
+            },
+            portion_text: {
+              type: "string",
+              description: "The user's original phrasing for this ingredient's portion, e.g. 'largeish portion', 'about a cup'. Empty string if none.",
+            },
+          },
+          required: ["ingredient_name", "grams", "portion_text"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["items"],
+    additionalProperties: false,
+  },
+};
+
+const BREAKDOWN_SYSTEM = `You break a meal description into its individual ingredients with estimated gram weights.
+
+Rules:
+- Use generic ingredient names that a nutrition database (USDA FoodData Central) would recognize. "chana masala" → chickpeas, onion, tomato, etc. "a slice of toast" → bread. "the meat" → chicken breast (or whatever the description implies).
+- Estimate grams from the portion description. A "largeish portion" of a curry ≈ 250g of the main ingredient. A slice of bread ≈ 30g. A medium egg ≈ 50g. If no portion is given, use a reasonable single-serving estimate.
+- Keep portion_text as the user's original phrasing for that ingredient ("largeish portion", "about a cup", "2 slices"). If the user gave no portion detail, use an empty string.
+- One entry per distinct ingredient, not per dish.
+- Do not include water, salt, or spices unless the description explicitly mentions them in meaningful quantity.
+- Call the record_breakdown tool exactly once.`;
+
+export async function breakdownMeal(description: string): Promise<BreakdownItem[]> {
+  log.info("breakdown.start", { description: description.slice(0, 120) });
+  const result = await callForJson<{ items: BreakdownItem[] }>(
+    [
+      { role: "system", content: BREAKDOWN_SYSTEM },
+      { role: "user", content: description },
+    ],
+    BREAKDOWN_TOOL,
+    { temperature: 0.2, maxTokens: 1500, tag: "breakdown" },
+  );
+  const items = (result.items ?? [])
+    .map((it) => ({
+      ingredient_name: String(it.ingredient_name ?? "").trim(),
+      grams: Math.max(0, Number(it.grams) || 0),
+      portion_text: String(it.portion_text ?? "").trim(),
+    }))
+    .filter((it) => it.ingredient_name && it.grams > 0);
+  if (items.length === 0) {
+    log.warn("breakdown.empty", { description: description.slice(0, 120) });
+    throw new MealError(
+      "ambiguous_portion",
+      `Couldn't break "${description}" into ingredients. Try describing it more concretely (e.g. "a bowl of rice and lentils").`,
+    );
+  }
+  log.info("breakdown.ok", { items: items.length, names: items.map((i) => i.ingredient_name) });
+  return items;
+}
+
+// ---- add_meal ----
+
+export type AddMealInput = {
+  description: string;
+  eaten_at?: string; // ISO-8601; defaults to now
+  notes?: string;
+};
+
+export async function addMeal(
+  userId: number,
+  input: AddMealInput,
+): Promise<Meal> {
+  const description = input.description.trim();
+  if (!description) throw new MealError("bad_request", "description required");
+
+  const breakdown = await breakdownMeal(description);
+
+  const db = getDb();
+  const eatenAt = input.eaten_at || isoNow();
+  const notes = input.notes ?? null;
+
+  // ensureIngredient is async (USDA fetch). Resolve all first, then the
+  // transaction just inserts with the resolved ids.
+  const resolved = await Promise.all(
+    breakdown.map(async (item) => {
+      log.info("add_meal.ingredient_resolve", {
+        name: item.ingredient_name,
+        grams: item.grams,
+      });
+      const ingredient_id = await ensureIngredient(item.ingredient_name);
+      log.info("add_meal.ingredient_resolved", {
+        name: item.ingredient_name,
+        ingredient_id,
+      });
+      return { ...item, ingredient_id };
+    }),
+  );
+
+  const mealId = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO meals (user_id, description, eaten_at, notes)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(userId, description, eatenAt, notes) as {
+      lastInsertRowid: number | bigint;
+    };
+    const id = Number(info.lastInsertRowid);
+    for (const item of resolved) {
+      db.prepare(
+        `INSERT INTO meal_items (meal_id, ingredient_id, grams, portion_text)
+         VALUES (?, ?, ?, ?)`,
+      ).run(id, item.ingredient_id, item.grams, item.portion_text || null);
+    }
+    return id;
+  })();
+
+  const meal = getMeal(userId, mealId);
+  if (!meal) throw new MealError("internal", "meal vanished after insert");
+  return meal;
+}
+
+// ---- list / get / update / delete ----
+
+export function listMeals(
+  userId: number,
+  opts: { date_from?: string; date_to?: string } = {},
+): Meal[] {
+  const db = getDb();
+  let sql = `SELECT id, user_id, description, eaten_at, notes, created_at, updated_at
+             FROM meals WHERE user_id = ?`;
+  const args: (string | number)[] = [userId];
+  if (opts.date_from) {
+    sql += ` AND eaten_at >= ?`;
+    args.push(opts.date_from);
+  }
+  if (opts.date_to) {
+    sql += ` AND eaten_at < ?`;
+    args.push(opts.date_to);
+  }
+  sql += ` ORDER BY eaten_at DESC LIMIT 200`;
+  const rows = db.prepare(sql).all(...args) as {
+    id: number;
+    user_id: number;
+    description: string;
+    eaten_at: string;
+    notes: string | null;
+    created_at: string;
+    updated_at: string;
+  }[];
+  return rows.map(rowToMeal);
+}
+
+export function getMeal(userId: number, mealId: number): Meal | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, user_id, description, eaten_at, notes, created_at, updated_at
+       FROM meals WHERE id = ? AND user_id = ?`,
+    )
+    .get(mealId, userId) as
+    | {
+        id: number;
+        user_id: number;
+        description: string;
+        eaten_at: string;
+        notes: string | null;
+        created_at: string;
+        updated_at: string;
+      }
+    | undefined;
+  return row ? rowToMeal(row) : null;
+}
+
+export function updateMeal(
+  userId: number,
+  mealId: number,
+  patch: { description?: string; eaten_at?: string; notes?: string | null },
+): Meal {
+  const existing = getMeal(userId, mealId);
+  if (!existing)
+    throw new MealError("not_found", "meal not found", "list_meals");
+  const db = getDb();
+  const description = patch.description?.trim() || existing.description;
+  const eatenAt = patch.eaten_at || existing.eaten_at;
+  const notes = patch.notes === undefined ? existing.notes : patch.notes;
+  db.prepare(
+    `UPDATE meals SET description = ?, eaten_at = ?, notes = ?,
+                       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+     WHERE id = ? AND user_id = ?`,
+  ).run(description, eatenAt, notes, mealId, userId);
+  return getMeal(userId, mealId)!;
+}
+
+export function deleteMeal(userId: number, mealId: number): void {
+  const db = getDb();
+  const info = db
+    .prepare(`DELETE FROM meals WHERE id = ? AND user_id = ?`)
+    .run(mealId, userId);
+  if (info.changes === 0)
+    throw new MealError("not_found", "meal not found", "list_meals");
+}
+
+// ---- nutrition summary for a day ----
+
+export function nutritionSummary(
+  userId: number,
+  date: string = todayUtc(),
+): DaySummary {
+  const db = getDb();
+  // Sum amount_per_100g * grams/100 across all meal_items of meals eaten on
+  // `date` (UTC, prefix match on the YYYY-MM-DD part of eaten_at).
+  const rows = db
+    .prepare(
+      `SELECT in_n.nutrient_slug AS slug,
+              n.name AS name,
+              n.unit AS unit,
+              n.category AS category,
+              n.rdi_value AS rdi_value,
+              SUM(in_n.amount_per_100g * mi.grams / 100.0) AS amount
+       FROM meals m
+       JOIN meal_items mi ON mi.meal_id = m.id
+       JOIN ingredient_nutrients in_n ON in_n.ingredient_id = mi.ingredient_id
+       LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
+       WHERE m.user_id = ? AND substr(m.eaten_at, 1, 10) = ?
+       GROUP BY in_n.nutrient_slug
+       ORDER BY n.category, n.name`,
+    )
+    .all(userId, date) as {
+    slug: string;
+    name: string | null;
+    unit: string;
+    category: string | null;
+    rdi_value: number | null;
+    amount: number;
+  }[];
+
+  const mealCount = (
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM meals
+         WHERE user_id = ? AND substr(eaten_at, 1, 10) = ?`,
+      )
+      .get(userId, date) as { c: number }
+  ).c;
+
+  const nutrients: NutrientTotal[] = rows.map((r) => {
+    const hasRdi = r.rdi_value != null && r.rdi_value > 0;
+    return {
+      slug: r.slug,
+      name: r.name ?? r.slug,
+      unit: r.unit,
+      category: r.category,
+      amount: Math.round(r.amount * 1000) / 1000,
+      rdi_value: r.rdi_value,
+      pct: hasRdi ? Math.round((r.amount / r.rdi_value!) * 1000) / 10 : null,
+    };
+  });
+
+  return { date, meal_count: mealCount, nutrients };
+}
+
+// ---- gaps: nutrients under 80% RDI, sorted by deficit ----
+
+export type NutrientGap = {
+  slug: string;
+  name: string;
+  unit: string;
+  category: string | null;
+  amount: number;
+  rdi_value: number;
+  pct: number;
+  deficit: number; // rdi - amount (g/mg/µg)
+};
+
+export function nutritionGaps(
+  userId: number,
+  date: string = todayUtc(),
+  threshold = 80,
+): { date: string; threshold: number; gaps: NutrientGap[]; has_rdi: boolean } {
+  const summary = nutritionSummary(userId, date);
+  const hasRdi = summary.nutrients.some(
+    (n) => n.rdi_value != null && n.rdi_value > 0,
+  );
+  const gaps: NutrientGap[] = summary.nutrients
+    .filter(
+      (n): n is NutrientTotal & { rdi_value: number; pct: number } =>
+        n.rdi_value != null && n.rdi_value > 0 && n.pct != null && n.pct < threshold,
+    )
+    .map((n) => ({
+      slug: n.slug,
+      name: n.name,
+      unit: n.unit,
+      category: n.category,
+      amount: n.amount,
+      rdi_value: n.rdi_value,
+      pct: n.pct,
+      deficit: Math.round((n.rdi_value - n.amount) * 1000) / 1000,
+    }))
+    .sort((a, b) => a.pct - b.pct);
+  return { date, threshold, gaps, has_rdi: hasRdi };
+}
+
+// ---- per-meal nutrition (for the history page) ----
+
+export function mealNutrition(
+  userId: number,
+  mealId: number,
+): { slug: string; name: string; unit: string; amount: number; rdi_value: number | null; pct: number | null }[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT in_n.nutrient_slug AS slug,
+              n.name AS name,
+              n.unit AS unit,
+              n.rdi_value AS rdi_value,
+              SUM(in_n.amount_per_100g * mi.grams / 100.0) AS amount
+       FROM meals m
+       JOIN meal_items mi ON mi.meal_id = m.id
+       JOIN ingredient_nutrients in_n ON in_n.ingredient_id = mi.ingredient_id
+       LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
+       WHERE m.id = ? AND m.user_id = ?
+       GROUP BY in_n.nutrient_slug
+       ORDER BY n.category, n.name`,
+    )
+    .all(mealId, userId) as {
+    slug: string;
+    name: string | null;
+    unit: string;
+    rdi_value: number | null;
+    amount: number;
+  }[];
+  return rows.map((r) => {
+    const hasRdi = r.rdi_value != null && r.rdi_value > 0;
+    return {
+      slug: r.slug,
+      name: r.name ?? r.slug,
+      unit: r.unit,
+      amount: Math.round(r.amount * 1000) / 1000,
+      rdi_value: r.rdi_value,
+      pct: hasRdi ? Math.round((r.amount / r.rdi_value!) * 1000) / 10 : null,
+    };
+  });
+}
+
+// ---- error type ----
+
+export class MealError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+    public retryHint?: string,
+  ) {
+    super(message);
+  }
+}

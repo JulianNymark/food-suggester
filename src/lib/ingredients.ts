@@ -1,6 +1,8 @@
 import { getDb } from "@/lib/db";
 import { searchBestMatch, getFood } from "@/lib/usda";
-import { mapUsdaNutrient } from "@/lib/nutrients";
+import { mapUsdaNutrient, slugify } from "@/lib/nutrients";
+import { webSearch, webFetch } from "@/lib/websearch";
+import { extractIngredientNutrition } from "@/lib/extract";
 
 function normalizeUnit(usdaUnit: string): string {
   const u = usdaUnit.toUpperCase();
@@ -102,8 +104,16 @@ export async function lookupIngredient(
   if (existing) return existing;
 
   const match = await searchBestMatch(name);
-  if (!match) throw new LookupError("not_found", `USDA has no match for "${name}"`);
+  if (match) return storeFromUsda(name, match);
 
+  // USDA miss → web fallback: search + LLM extract + store with source='web'.
+  return storeFromWeb(name);
+}
+
+async function storeFromUsda(
+  name: string,
+  match: Awaited<ReturnType<typeof searchBestMatch>> & {},
+) {
   const db = getDb();
   const now = new Date().toISOString();
   const info = db
@@ -129,6 +139,58 @@ export async function lookupIngredient(
        (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
        VALUES (?, ?, ?, ?, 'usda')`,
     ).run(ingredientId, meta.slug, amount, unit);
+  }
+
+  return getIngredientById(ingredientId)!;
+}
+
+async function storeFromWeb(name: string): Promise<StoredIngredient> {
+  const results = await webSearch(`${name} nutrition per 100g protein fat carbohydrate energy`, {
+    limit: 6,
+  });
+  let page: Awaited<ReturnType<typeof webFetch>> | undefined;
+  // Fetch the first promising-looking result for richer content.
+  for (const r of results) {
+    if (/nutrition|usda|food|healthline|verywell|myfooddata|fatsecret/i.test(r.url)) {
+      try {
+        page = await webFetch(r.url, { maxChars: 8000 });
+        if (page.content && page.content.length > 200) break;
+      } catch {
+        // try next
+      }
+    }
+  }
+
+  const extracted = await extractIngredientNutrition(name, results, page);
+  if (extracted.length === 0)
+    throw new LookupError(
+      "not_found",
+      `USDA + web both miss for "${name}"; try a more generic name or call search_web`,
+      "search_web",
+    );
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  const info = db
+    .prepare(
+      `INSERT OR IGNORE INTO ingredients (name, source, last_verified_at, raw)
+       VALUES (?, 'web', ?, ?)`,
+    )
+    .run(name, now, JSON.stringify({ results: results.slice(0, 3) })) as {
+      lastInsertRowid: number | bigint;
+    };
+  const ingredientId = Number(info.lastInsertRowid);
+
+  for (const n of extracted) {
+    const slug = slugify(n.nutrient_name);
+    db.prepare(
+      `INSERT OR IGNORE INTO nutrients (slug, name, unit, category) VALUES (?, ?, ?, 'other')`,
+    ).run(slug, n.nutrient_name, n.unit);
+    db.prepare(
+      `INSERT OR REPLACE INTO ingredient_nutrients
+       (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
+       VALUES (?, ?, ?, ?, 'web')`,
+    ).run(ingredientId, slug, n.amount_per_100g, n.unit);
   }
 
   return getIngredientById(ingredientId)!;

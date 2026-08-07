@@ -60,8 +60,28 @@ Required env vars:
 | `USDA_TOKEN` | USDA FoodData Central API key (free, 1000 req/hr) |
 | `SESSION_SECRET` | Long random string for signing session cookies |
 | `BASE_URL` | Public URL of the deployment (used for self-referential links) |
+| `AGENT_RATE_LIMIT_PER_HOUR` | Optional. Max chat messages per user per hour (default 30) |
 
 The SQLite file lives at `./data/food.db` locally (gitignored).
+
+## Using it
+
+Chat on the home page is the main interface — tell the agent what you ate
+("today i had oats with banana for breakfast, a chicken salad for lunch, and
+two chapatis with dal for dinner") and it logs each meal, breaking it into
+ingredients and looking up nutrition (USDA first, then web search). Ask
+"what am I short on today?" and it checks your nutrient gaps against stored
+RDI values; ask for a meal suggestion and it picks ingredients that cover
+your actual deficits and searches the web for ideas.
+
+On a fresh install the nutrient table is empty — the agent bootstraps RDI
+values itself by searching the web for common nutrients the first time you
+ask about gaps or suggestions. Every stored RDI keeps its source URL so you
+can audit it on the **Nutrients** page.
+
+The **History** page lists every meal with its ingredients and nutrition, and
+lets you edit or delete. **Preferences** sets diet, allergies, dislikes, and
+a quick&easy flag — the agent respects all of these when suggesting meals.
 
 ## Deploy to fly.io
 
@@ -83,5 +103,7 @@ Admins can turn off public registration and create one-off users.
 
 ## Project status
 
-See [PLAN.md](./PLAN.md) for the full technical + functional spec and build
-milestones.
+All eight build milestones are complete — see [PLAN.md](./PLAN.md) for the
+full technical + functional spec. The app is usable end-to-end: chat-driven
+meal logging, web-fallback nutrition lookups, self-bootstrapping RDI values,
+data-driven meal suggestions, preferences, and history.
