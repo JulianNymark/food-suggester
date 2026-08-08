@@ -14,6 +14,12 @@ export type NutrientMeta = {
 
 // USDA nutrient number → canonical slug. Numbers are strings in the full
 // food detail schema but numbers in the search schema; we handle both.
+// USDA returns TWO energy nutrients: #1008 (kcal) and #268 (kJ). We
+// standardize on kcal — only #1008 is mapped here. #268 is deliberately
+// dropped at insert (see insertUsdaNutrients) so a kJ value never creates a
+// duplicate `energy_kj` nutrient nor clobbers the kcal `energy` slot. The
+// known energy_kj→energy overlap is seeded in nutrient_overlaps so
+// scan_duplicate_nutrients can flag any future recurrence.
 const USDA_TO_SLUG: Record<string, NutrientMeta> = {
   "1008": { slug: "energy", name: "Energy", unit: "kcal", category: "macro", description: "Calories — fuel for your body." },
   "1004": { slug: "fat", name: "Total fat", unit: "g", category: "macro", description: "All fats combined (saturated, unsaturated, trans)." },
@@ -351,4 +357,235 @@ export async function bootstrapRdis(
     updated++;
   }
   return { updated, source: batch.source_url };
+}
+
+// ---- unit conversion (mechanical — LLM should not do this arithmetic) ----
+
+// kcal ↔ kJ. 1 kcal (Cal) = 4.184 kJ. Rounds to a sensible precision so the
+// agent doesn't store 151.00000001 from a round-trip conversion.
+export function convertEnergy(value: number, from: string, to: string): number {
+  const f = from.toLowerCase();
+  const t = to.toLowerCase();
+  if (f === t) return value;
+  if (f === "kcal" && t === "kj") return Math.round(value * 4.184 * 100) / 100;
+  if (f === "kj" && t === "kcal") return Math.round((value / 4.184) * 100) / 100;
+  throw new Error(`convertEnergy: unsupported conversion ${from} → ${to}`);
+}
+
+// ---- nutrient overlap registry + duplicate scan ----
+
+export type NutrientOverlap = {
+  source_slug: string;
+  target_slug: string;
+  note: string | null;
+};
+
+export function listNutrientOverlaps(): NutrientOverlap[] {
+  const db = getDb();
+  return db
+    .prepare(`SELECT source_slug, target_slug, note FROM nutrient_overlaps ORDER BY target_slug, source_slug`)
+    .all() as NutrientOverlap[];
+}
+
+export function registerNutrientOverlap(
+  source: string,
+  target: string,
+  note?: string,
+): NutrientOverlap {
+  if (!source || !target) throw new Error("source_slug and target_slug required");
+  if (source === target) throw new Error("source and target must differ");
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO nutrient_overlaps (source_slug, target_slug, note) VALUES (?, ?, ?)
+     ON CONFLICT(source_slug, target_slug) DO UPDATE SET note = excluded.note`,
+  ).run(source, target, note ?? null);
+  return { source_slug: source, target_slug: target, note: note ?? null };
+}
+
+export type AffectedIngredient = {
+  ingredient_id: number;
+  ingredient_name: string;
+  amount_per_100g: number;
+  unit: string;
+  source: string | null;
+};
+
+export type DuplicateFinding = {
+  kind: "overlap_conflict" | "unit_mismatch" | "dangling_overlap_source";
+  ingredient_id: number | null;
+  ingredient_name: string | null;
+  rows: {
+    nutrient_slug: string;
+    nutrient_name: string;
+    amount_per_100g: number;
+    unit: string;
+    canonical_unit: string | null;
+    source: string | null;
+  }[];
+  // For grouped unit_mismatch findings: every ingredient affected by the
+  // same (slug, unit, canonical_unit) issue. Empty for non-grouped findings.
+  affected?: AffectedIngredient[];
+  hint: string;
+};
+
+// Scan every ingredient for two kinds of suspicious nutrient data:
+//  1. overlap_conflict — the ingredient carries more than one slug from a
+//     registered nutrient_overlaps group (e.g. both `energy` and `energy_kj`
+//     = the same quantity in two units). The agent judges which value is
+//     correct (world knowledge + web search) and collapses them.
+//  2. unit_mismatch — an ingredient_nutrients row whose unit differs from the
+//     canonical unit for that slug in the nutrients table (e.g. `energy`
+//     stored in kJ when the canonical unit is kcal). Often a stale insert
+//     where a different-unit variant clobbered the canonical slot.
+// Returns the findings for the agent to act on; does NOT mutate anything.
+export function scanDuplicateNutrients(): DuplicateFinding[] {
+  const db = getDb();
+  const overlaps = listNutrientOverlaps();
+  const findings: DuplicateFinding[] = [];
+
+  // Group overlaps by target so we can check "does this ingredient have >1
+  // slug from this group?".
+  const groups = new Map<string, string[]>();
+  for (const o of overlaps) {
+    const arr = groups.get(o.target_slug) ?? [];
+    arr.push(o.source_slug);
+    groups.set(o.target_slug, arr);
+  }
+
+  const rowBySlug = db.prepare(
+    `SELECT in_n.nutrient_slug, n.name AS nutrient_name, in_n.amount_per_100g,
+            in_n.unit, n.unit AS canonical_unit, in_n.source
+     FROM ingredient_nutrients in_n
+     LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
+     WHERE in_n.ingredient_id = ?
+     ORDER BY in_n.nutrient_slug`,
+  );
+
+  const ingredients = db
+    .prepare(`SELECT id, name FROM ingredients ORDER BY id`)
+    .all() as { id: number; name: string }[];
+
+  // Collect unit mismatches grouped by (slug, unit, canonical_unit) so
+  // the same issue across many ingredients (e.g. "vitamin_b12 stored in mg
+  // but should be µg" across 12 ingredients) collapses into ONE finding
+  // instead of 12 — keeping the scan result compact enough for the agent
+  // to act on without blowing its completion token budget.
+  const unitMismatchGroups = new Map<
+    string,
+    {
+      nutrient_slug: string;
+      nutrient_name: string;
+      unit: string;
+      canonical_unit: string;
+      ingredients: { id: number; name: string; amount_per_100g: number; source: string | null }[];
+    }
+  >();
+
+  for (const ing of ingredients) {
+    const rows = rowBySlug.all(ing.id) as DuplicateFinding["rows"];
+    const bySlug = new Map(rows.map((r) => [r.nutrient_slug, r]));
+
+    // 1. Overlap conflicts: ingredient has the target AND any of its sources.
+    for (const [target, sources] of groups) {
+      const present = [target, ...sources].filter((s) => bySlug.has(s));
+      if (present.length > 1) {
+        findings.push({
+          kind: "overlap_conflict",
+          ingredient_id: ing.id,
+          ingredient_name: ing.name,
+          rows: present.map((s) => bySlug.get(s)!),
+          hint: `Multiple slugs measure the same quantity as "${target}". Judge which value is correct (cross-check with a quick web search: "how many calories in ${ing.name}"), convert units with convert_units if needed, keep the correct one (set_ingredient_nutrient), and collapse the duplicate via merge_nutrients.`,
+        });
+      }
+    }
+
+    // 2. Unit mismatches: collect into groups (don't emit per-ingredient yet).
+    for (const r of rows) {
+      if (r.canonical_unit && r.unit && r.unit !== r.canonical_unit) {
+        const key = `${r.nutrient_slug}|${r.unit}|${r.canonical_unit}`;
+        const g = unitMismatchGroups.get(key);
+        if (g) {
+          g.ingredients.push({ id: ing.id, name: ing.name, amount_per_100g: r.amount_per_100g, source: r.source });
+        } else {
+          unitMismatchGroups.set(key, {
+            nutrient_slug: r.nutrient_slug,
+            nutrient_name: r.nutrient_name ?? r.nutrient_slug,
+            unit: r.unit,
+            canonical_unit: r.canonical_unit,
+            ingredients: [{ id: ing.id, name: ing.name, amount_per_100g: r.amount_per_100g, source: r.source }],
+          });
+        }
+      }
+    }
+  }
+
+  // Emit one grouped unit_mismatch finding per (slug, unit, canonical_unit).
+  for (const g of unitMismatchGroups.values()) {
+    const sample = g.ingredients[0];
+    findings.push({
+      kind: "unit_mismatch",
+      ingredient_id: sample.id,
+      ingredient_name: sample.name,
+      rows: [
+        {
+          nutrient_slug: g.nutrient_slug,
+          nutrient_name: g.nutrient_name,
+          amount_per_100g: sample.amount_per_100g,
+          unit: g.unit,
+          canonical_unit: g.canonical_unit,
+          source: sample.source,
+        },
+      ],
+      affected: g.ingredients.map((i) => ({
+        ingredient_id: i.id,
+        ingredient_name: i.name,
+        amount_per_100g: i.amount_per_100g,
+        unit: g.unit,
+        source: i.source,
+      })),
+      hint:
+        `"${g.nutrient_slug}" is stored in ${g.unit} but the canonical unit is ${g.canonical_unit} across ${g.ingredients.length} ingredient${g.ingredients.length === 1 ? "" : "s"}: ` +
+        g.ingredients.map((i) => `${i.name} (#${i.id}, ${i.amount_per_100g} ${g.unit})`).join(", ") +
+        `. If the VALUE is right but the UNIT label is wrong (e.g. 0.073 mg should be 0.073 µg), fix via set_ingredient_nutrient with the correct unit. If the VALUE is in the wrong unit (e.g. 371 kJ should be ~89 kcal), convert with convert_units first, verify against a web search ("how many calories in <ingredient>"), then set_ingredient_nutrient.`,
+    });
+  }
+
+  // 3. Dangling overlap sources: a registered source slug still has a
+  // nutrient definition row even though no ingredient uses it. The
+  // definition pollutes backfill lists (e.g. backfillMacros pulls in every
+  // category='macro' nutrient) — it must be removed via merge_nutrients
+  // (which deletes the nutrient row), not just delete_ingredient_nutrient
+  // (which only removes per-ingredient values).
+  const sourceSlugs = overlaps.map((o) => o.source_slug);
+  if (sourceSlugs.length > 0) {
+    const placeholders = sourceSlugs.map(() => "?").join(",");
+    const dangling = db
+      .prepare(
+        `SELECT slug, name, unit FROM nutrients
+         WHERE slug IN (${placeholders})
+           AND slug NOT IN (SELECT nutrient_slug FROM ingredient_nutrients)`,
+      )
+      .all(...sourceSlugs) as { slug: string; name: string; unit: string }[];
+    for (const d of dangling) {
+      const target = overlaps.find((o) => o.source_slug === d.slug)?.target_slug ?? "?";
+      findings.push({
+        kind: "dangling_overlap_source",
+        ingredient_id: null,
+        ingredient_name: null,
+        rows: [
+          {
+            nutrient_slug: d.slug,
+            nutrient_name: d.name,
+            amount_per_100g: 0,
+            unit: d.unit,
+            canonical_unit: null,
+            source: null,
+          },
+        ],
+        hint: `"${d.slug}" is a registered duplicate of "${target}" but its nutrient definition still exists with no ingredient using it. Call merge_nutrients(source_slug="${d.slug}", target_slug="${target}") to delete the definition and clean it up — do NOT just leave it, it pollutes the nutrient lists.`,
+      });
+    }
+  }
+
+  return findings;
 }

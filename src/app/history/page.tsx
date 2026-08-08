@@ -4,6 +4,7 @@ import { getUser } from "@/lib/auth";
 import { listMeals, mealNutrition, nutritionByDayRange, nutritionSummary } from "@/lib/meals";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
+import { BackLink } from "@/components/BackLink";
 import { HistoryCharts } from "./HistoryCharts";
 import Link from "next/link";
 import { MealActions } from "./MealActions";
@@ -47,10 +48,11 @@ export default async function HistoryPage() {
 
   return (
     <main className="site-main">
+      <BackLink href="/" label="Home" />
       <section className="card">
         <h1>Consumption history</h1>
         <p className="muted">
-          <Link href="/">&larr; Back</Link> · {meals.length} meal
+          {meals.length} meal
           {meals.length === 1 ? "" : "s"} shown.
         </p>
       </section>

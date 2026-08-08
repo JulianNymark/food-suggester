@@ -1,8 +1,11 @@
 import { redirect } from "next/navigation";
+import Link from "next/link";
 import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { getLlmUsageByUser } from "@/lib/usage";
+import { BackLink } from "@/components/BackLink";
 import AdminActions from "./AdminActions";
+import DangerZone from "./DangerZone";
 
 export default async function AdminPage() {
   const me = await getUser();
@@ -29,6 +32,7 @@ export default async function AdminPage() {
 
   return (
     <main className="site-main">
+      <BackLink href="/" label="Home" />
       <AdminActions
         meId={me.id}
         registrationOpen={!!settings.registration_open}
@@ -36,6 +40,14 @@ export default async function AdminPage() {
         userCount={users.length}
         users={users.map((u) => ({ ...u, is_admin: !!u.is_admin }))}
       />
+      <section className="card" style={{ marginTop: "1rem" }}>
+        <h2>Data scan</h2>
+        <p className="muted">
+          <Link href="/admin/scan">View duplicate / unit-mismatch findings</Link> — what the
+          agent&apos;s <code>scan_duplicate_nutrients</code> tool sees right now.
+        </p>
+      </section>
+
       <section className="card" style={{ marginTop: "1rem" }}>
         <h2>LLM usage by user</h2>
         {usageByUser.length === 0 ? (
@@ -63,6 +75,8 @@ export default async function AdminPage() {
           </table>
         )}
       </section>
+
+      <DangerZone />
     </main>
   );
 }

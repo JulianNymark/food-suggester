@@ -121,12 +121,28 @@ CREATE TABLE IF NOT EXISTS llm_usage (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id           INTEGER REFERENCES users(id) ON DELETE SET NULL,
   tag               TEXT,                     -- call site, e.g. "agent_loop", "breakdown"
-  model             TEXT,
+  model              TEXT,
   prompt_tokens     INTEGER NOT NULL DEFAULT 0,
   completion_tokens INTEGER NOT NULL DEFAULT 0,
   total_tokens      INTEGER NOT NULL DEFAULT 0,
   cost_usd          REAL NOT NULL DEFAULT 0,
   created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- Known duplicate-nutrient mappings, registered by the agent when it spots
+-- two slugs that measure the SAME physical quantity (e.g. "energy_kj" is
+-- "energy" in kilojoules — we standardize on kcal, so energy_kj is a
+-- duplicate of energy). scan_duplicate_nutrients uses this to flag
+-- ingredients carrying more than one slug from the same group, so the agent
+-- can judge which value is correct (world knowledge + web search) and
+-- collapse them. One row per (source, target); target is the canonical slug
+-- we keep.
+CREATE TABLE IF NOT EXISTS nutrient_overlaps (
+  source_slug TEXT NOT NULL,          -- the duplicate slug (e.g. "energy_kj")
+  target_slug TEXT NOT NULL,          -- the canonical slug to keep (e.g. "energy")
+  note        TEXT,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  PRIMARY KEY (source_slug, target_slug)
 );
 
 -- indexes
@@ -264,6 +280,15 @@ function migrate(db: Database.Database) {
   db.prepare(
     `UPDATE nutrients SET category = 'other', name = 'Total sugars' WHERE slug = 'sugars'`,
   ).run();
+
+  // NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs
+  // here. USDA #268 (Energy kJ) is now skipped at insert (see
+  // insertUsdaNutrients) so the problem won't recur, but the existing bad
+  // rows (a few `energy` values stored in kJ, plus a duplicate `energy_kj`
+  // nutrient) are left for the agent to find and fix live via
+  // scan_duplicate_nutrients + convert_units + set_ingredient_nutrient —
+  // exercising the duplicate-handling tooling. See
+  // register_nutrient_overlap / scan_duplicate_nutrients.
 
   seedNutrients(db);
 }

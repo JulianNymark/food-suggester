@@ -480,7 +480,8 @@ function backfillMacros(
     .prepare(
       `SELECT n.slug, n.name, n.unit, n.category, ${RDI_COLUMNS}
        FROM nutrients n
-       WHERE n.category = 'macro'`,
+       WHERE n.category = 'macro'
+         AND n.slug NOT IN (SELECT source_slug FROM nutrient_overlaps)`,
     )
     .all() as (RdiRow & { name: string; unit: string; category: string })[];
   const have = new Set(rows.map((r) => r.slug));

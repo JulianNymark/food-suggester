@@ -25,7 +25,14 @@ import {
 } from "@/lib/ingredients";
 import { searchFoodCandidates } from "@/lib/usda";
 import { webSearch, webFetch } from "@/lib/websearch";
-import { lookupNutrientRdi, bootstrapRdis } from "@/lib/nutrients";
+import {
+  lookupNutrientRdi,
+  bootstrapRdis,
+  convertEnergy,
+  listNutrientOverlaps,
+  registerNutrientOverlap,
+  scanDuplicateNutrients,
+} from "@/lib/nutrients";
 import { getPreferences, type Gender } from "@/lib/preferences";
 import { todayInTimezone, isValidTimezone } from "@/lib/time";
 
@@ -827,6 +834,73 @@ const merge_nutrients = asTool(
   },
 );
 
+const convert_units = asTool(
+  "convert_units",
+  "Mechanically convert a value between compatible units (currently kcal ↔ kJ for energy). Use this instead of doing the arithmetic yourself — LLM math is unreliable. 1 kcal = 4.184 kJ. Pass the value, its current unit, and the unit you want. Returns the converted value rounded to 2 decimals.",
+  {
+    type: "object",
+    properties: {
+      value: { type: "number", description: "The value to convert." },
+      from_unit: { type: "string", description: "Current unit, e.g. 'kcal' or 'kJ'." },
+      to_unit: { type: "string", description: "Target unit, e.g. 'kcal' or 'kJ'." },
+    },
+    required: ["value", "from_unit", "to_unit"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const value = num(args.value);
+    const from = str(args.from_unit);
+    const to = str(args.to_unit);
+    if (value == null) return errShape("bad_request", "value (number) required");
+    if (!from || !to) return errShape("bad_request", "from_unit and to_unit required");
+    try {
+      return { value: convertEnergy(value, from, to), from_unit: from, to_unit: to };
+    } catch (e) {
+      return errShape("bad_request", (e as Error).message);
+    }
+  },
+);
+
+const register_nutrient_overlap = asTool(
+  "register_nutrient_overlap",
+  "Record that two nutrient slugs measure the SAME physical quantity, so scan_duplicate_nutrients can flag ingredients carrying both. Use when you spot a duplicate the scanner should watch for going forward (e.g. 'energy_kj' is 'energy' in kilojoules). target_slug is the canonical slug we keep; source_slug is the duplicate we collapse away. Idempotent — re-registering updates the note. Also call this proactively after list_nutrients if you notice two nutrients with near-identical names (e.g. 'Vitamin A' and 'Vitamin A (IU)') that are really the same measure, so the scanner catches them everywhere.",
+  {
+    type: "object",
+    properties: {
+      source_slug: { type: "string", description: "The duplicate slug to collapse away (e.g. 'energy_kj')." },
+      target_slug: { type: "string", description: "The canonical slug to keep (e.g. 'energy')." },
+      note: { type: "string", description: "Optional: why these are the same quantity." },
+    },
+    required: ["source_slug", "target_slug"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const source = str(args.source_slug);
+    const target = str(args.target_slug);
+    if (!source || !target) return errShape("bad_request", "source_slug and target_slug required");
+    try {
+      return registerNutrientOverlap(source, target, str(args.note) || undefined);
+    } catch (e) {
+      return errShape("bad_request", (e as Error).message);
+    }
+  },
+);
+
+const scan_duplicate_nutrients = asTool(
+  "scan_duplicate_nutrients",
+  "Scan all ingredients for suspicious duplicate/conflicting nutrient data and return findings for you to judge. Reports two kinds of issues: (1) overlap_conflict — an ingredient has more than one slug from a registered nutrient_overlaps group (e.g. both 'energy' and 'energy_kj' = the same quantity in two units); (2) unit_mismatch — an ingredient_nutrients row whose unit differs from the canonical unit for that slug (e.g. 'energy' stored in kJ when it should be kcal). Does NOT mutate anything — you decide what's correct. For each finding: cross-check the value with your own knowledge + a quick web search ('how many calories in <ingredient>'), convert units with convert_units if needed, keep the correct value (set_ingredient_nutrient), delete the duplicate (delete_ingredient_nutrient), and register any newly-recognized overlap (register_nutrient_overlap) so the scanner catches it everywhere. Run this proactively when you suspect data quality issues, or after importing several ingredients.",
+  { type: "object", properties: {}, additionalProperties: false },
+  async () => {
+    const findings = scanDuplicateNutrients();
+    const overlaps = listNutrientOverlaps();
+    return {
+      overlaps_registered: overlaps,
+      findings,
+      total: findings.length,
+    };
+  },
+);
+
 const delete_ingredient_nutrient = asTool(
   "delete_ingredient_nutrient",
   "Delete a single nutrient value from an ingredient (e.g. remove a duplicate or incorrect entry). Use when a specific ingredient has a bad nutrient value that should be removed rather than refreshed.",
@@ -966,6 +1040,9 @@ const ALL_TOOLS: ToolDef[] = [
   update_nutrient,
   merge_nutrients,
   delete_ingredient_nutrient,
+  convert_units,
+  register_nutrient_overlap,
+  scan_duplicate_nutrients,
   search_web,
   web_fetch,
   suggest_meals,

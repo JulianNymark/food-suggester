@@ -19,10 +19,13 @@ const MAX_ITERATIONS = 25;
 // Cap on completion tokens per iteration. Tool-calling iterations naturally
 // use few tokens (the model emits tool calls and stops); the final answer is
 // where this matters — a detailed meal suggestion with a table + reasoning
-// can easily run 2000+ tokens. 4000 gives the final answer room to breathe
-// without meaningfully affecting cost on tool-calling iterations (which stop
-// early when they emit tool_calls).
-const MAX_COMPLETION_TOKENS = 4000;
+// can easily run 2000+ tokens. One-off data-quality work (scan + fix many
+// findings) needs more room — the model reasons through each finding and
+// emits multiple tool calls in one turn. 8000 gives that room without
+// meaningfully affecting cost on lighter iterations (which stop early when
+// they emit tool_calls). Input tokens (tool results fed back) are not capped
+// here — they're cheap and the agent needs the full picture to act.
+const MAX_COMPLETION_TOKENS = 8000;
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -131,6 +134,7 @@ Core rules:
   4. Tell the user what you found and what you changed, concisely.
   Do NOT loop forever — one review_ingredient pass, one round of fixes, then mark verified and move on. If the data is still imperfect after a reasonable effort, mark it verified with notes about what's still uncertain rather than re-researching endlessly.
 - Nutrient CRUD: use update_nutrient to apply a user-supplied RDI override or fix a bad name/category/description, merge_nutrients to eliminate duplicate nutrient entries, or delete_ingredient_nutrient to remove a bad value from a specific ingredient.
+- DUPLICATE / UNIT-MISMATCH SCAN: run scan_duplicate_nutrients when you suspect data-quality issues (e.g. an ingredient's energy looks off) or after importing several ingredients. It reports (a) overlap_conflict — an ingredient carrying two slugs that measure the same physical quantity (e.g. "energy" + "energy_kj"), (b) unit_mismatch — a nutrient row stored in the wrong unit (e.g. "energy" in kJ when the canonical unit is kcal), and (c) dangling_overlap_source — a registered duplicate nutrient whose definition still exists even though no ingredient uses it. It does NOT fix anything — you judge. For each finding: cross-check the value against your own knowledge of what the food should contain (a banana is ~90 kcal, not 371) and a quick web search ("how many calories in <ingredient>") if unsure; convert units mechanically with convert_units (never do kcal↔kJ arithmetic yourself); keep the correct value via set_ingredient_nutrient. To COLLAPSE a duplicate into the canonical slug, call merge_nutrients (NOT delete_ingredient_nutrient — that only removes the per-ingredient value and leaves the dangling nutrient definition polluting the lists). merge_nutrients moves any remaining ingredient values, copies RDI data, and deletes the source nutrient definition entirely. Register any newly-recognized overlap via register_nutrient_overlap so the scanner catches it on every ingredient going forward. Lean on your world knowledge — if a stored value is implausible for what the food IS, that's the signal to investigate, not to trust the stored number.
 - BE PROACTIVE: if something conceivably needs doing to make the data useful (bootstrapping RDIs, filling a null value, fixing an obvious duplicate), DO IT in the same turn — don't ask permission for routine setup work. Only ask when a choice is genuinely the user's to make (diet, preferences, what they ate).
 - For ingredient lookups: call search_ingredients first (cheap, local). If not stored, call lookup_ingredient (USDA auto-match + web fallback). For ambiguous names (see AMBIGUOUS INGREDIENT NAMES above), call search_usda_foods first and pass the chosen fdc_id to lookup_ingredient.
 - search_web/web_fetch are for meal ideas, branded/restaurant items, and anything else the specialized tools don't cover — NOT for RDI research (see above).

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { getUser } from "@/lib/auth";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
+import { BackLink } from "@/components/BackLink";
 import { effectiveRdi } from "@/lib/meals";
 
 export default async function IngredientDetailPage({
@@ -102,9 +103,9 @@ export default async function IngredientDetailPage({
 
   return (
     <main className="site-main">
+      <BackLink href="/ingredients" label="Ingredients" />
       <section className="card">
-        <Link href="/ingredients">&larr; Ingredients</Link>
-        <h1 style={{ marginTop: 8 }}>{ingredient.name}</h1>
+        <h1>{ingredient.name}</h1>
         <p className="muted">
           Source:{" "}
           {ingredient.usda_fdc_id ? (

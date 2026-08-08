@@ -162,6 +162,7 @@ export async function storeIngredientByFdcId(
       existing.id,
       detail.foodNutrients.map((fn) => ({
         nutrientId: fn.nutrient.id,
+        nutrientNumber: fn.nutrient.number,
         nutrientName: fn.nutrient.name,
         unitName: fn.nutrient.unitName,
         value: fn.amount,
@@ -186,6 +187,7 @@ export async function storeIngredientByFdcId(
     ingredientId,
     detail.foodNutrients.map((fn) => ({
       nutrientId: fn.nutrient.id,
+      nutrientNumber: fn.nutrient.number,
       nutrientName: fn.nutrient.name,
       unitName: fn.nutrient.unitName,
       value: fn.amount,
@@ -223,6 +225,7 @@ async function storeFromUsda(
 // the LLM namer (extractNutrientMeta) so they get canonical slugs + names.
 type UsdaNutrientEntry = {
   nutrientId: number | string;
+  nutrientNumber?: string | number;
   nutrientName: string;
   unitName: string;
   value: number;
@@ -241,6 +244,17 @@ async function insertUsdaNutrients(
   for (const entry of entries) {
     const amount = getAmount(entry);
     if (!amount || amount <= 0) continue;
+    // USDA #268 is "Energy" in kilojoules — the same quantity as #1008
+    // (kcal), which we map to `energy`. We standardize on kcal, so drop #268
+    // here; otherwise it falls through to the LLM namer and creates a
+    // duplicate `energy_kj` nutrient (or clobbers the kcal `energy` slot).
+    // Check both the stable nutrient number ("268") and the nutrient id
+    // (1062 — the detail path may not carry the number) for robustness.
+    const num = String(entry.nutrientNumber ?? "");
+    const id = String(entry.nutrientId);
+    if (num === "268" || id === "1062") {
+      continue;
+    }
     const meta = mapUsdaNutrient(entry.nutrientId, entry.unitName);
     if (meta) {
       known.push({ entry, meta });
@@ -379,6 +393,7 @@ export async function refreshIngredientNutrition(ingredientId: number, userId?: 
     ingredientId,
     detail.foodNutrients.map((fn) => ({
       nutrientId: fn.nutrient.id,
+      nutrientNumber: fn.nutrient.number,
       nutrientName: fn.nutrient.name,
       unitName: fn.nutrient.unitName,
       value: fn.amount,

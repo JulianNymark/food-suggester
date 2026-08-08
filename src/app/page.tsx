@@ -4,7 +4,6 @@ import { getDb } from "@/lib/db";
 import { nutritionSummary } from "@/lib/meals";
 import { getPreferences } from "@/lib/preferences";
 import { todayInTimezone } from "@/lib/time";
-import { getApiQuota, getLlmUsageTotals, getLlmUsageTotalsForUser } from "@/lib/usage";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
 import { Chat } from "./Chat";
 import { UndoLastMeal } from "./UndoLastMeal";
@@ -27,9 +26,6 @@ export default async function Home() {
   );
 
   const summary = nutritionSummary(me.id, today, prefs);
-  const usdaQuota = getApiQuota("usda");
-  const llmGlobal = getLlmUsageTotals();
-  const llmMine = getLlmUsageTotalsForUser(me.id);
   const lastMeal = (
     db
       .prepare(
@@ -43,14 +39,6 @@ export default async function Home() {
   return (
     <div>
       <section className="card">
-        <h1>Food Suggester</h1>
-        <p className="muted">
-          An LLM dietitian agent. Tell it what you ate, it tracks your nutrients,
-          fetches missing data online, and suggests meals that cover your gaps.
-        </p>
-      </section>
-
-      <section className="card" style={{ marginTop: "1.25rem" }}>
         <Chat />
       </section>
 
@@ -58,9 +46,6 @@ export default async function Home() {
         <h2>Today&apos;s nutrition</h2>
         <p className="muted">
           {summary.meal_count} meal{summary.meal_count === 1 ? "" : "s"} logged
-          on {summary.date}
-          {prefs.timezone_set ? ` (${prefs.timezone})` : " (UTC — set your timezone in Preferences)"}.{" "}
-          <a href="/history">View history →</a>
           {lastMeal && (
             <>
               {" · "}
@@ -73,22 +58,8 @@ export default async function Home() {
           nutrientMeta={nutrientMeta}
           weightKg={prefs.weight_kg}
           tdeeKcal={summary.tdee_kcal}
-          emptyMessage="Nothing logged today. Tell the agent what you ate — nutrition appears here once it has looked up the ingredients."
+          emptyMessage="Nothing logged yet. Tell the agent what you ate."
         />
-      </section>
-
-      <section className="card" style={{ marginTop: "1rem" }}>
-        <h2>Usage</h2>
-        <p className="muted" style={{ fontSize: "0.85rem" }}>
-          {usdaQuota?.remaining != null && usdaQuota?.limit_value != null ? (
-            <>USDA API: {usdaQuota.remaining}/{usdaQuota.limit_value} requests left this hour (as of last call).</>
-          ) : (
-            <>USDA API: no data yet — quota is only known after the first ingredient lookup.</>
-          )}
-          <br />
-          LLM cost: ${llmMine.cost_usd.toFixed(4)} (you, {llmMine.requests} calls) · $
-          {llmGlobal.cost_usd.toFixed(4)} (all users, {llmGlobal.requests} calls).
-        </p>
       </section>
     </div>
   );

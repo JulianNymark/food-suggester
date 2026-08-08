@@ -4,6 +4,7 @@ import { getDb, seedNutrients } from "@/lib/db";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { effectiveRdi, type RdiRow } from "@/lib/meals";
 import { groupNutrients, GROUP_LABEL, isFatTotalLine } from "@/lib/nutrientGrouping";
+import { BackLink } from "@/components/BackLink";
 import Link from "next/link";
 
 export default async function NutrientsPage() {
@@ -81,6 +82,7 @@ export default async function NutrientsPage() {
 
   return (
     <main className="site-main">
+      <BackLink href="/" label="Home" />
       <section className="card">
         <h1>Nutrients</h1>
         <p className="muted">
@@ -135,10 +137,6 @@ export default async function NutrientsPage() {
           );
         })
       )}
-
-      <p style={{ marginTop: "1rem" }}>
-        <Link href="/">&larr; Home</Link>
-      </p>
     </main>
   );
 }

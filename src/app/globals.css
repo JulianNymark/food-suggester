@@ -80,6 +80,21 @@
     margin: 0;
   }
 
+  /* Links: always visually distinct — primary color + underline so a link
+     never reads as plain text (the .muted paragraph color is inherited by
+     text but NOT by <a>, which gets its own color here). Nav/brand/.back-link
+     / .link-btn override this in unlayered CSS below (unlayered beats
+     @layer base), so they keep their own look. */
+  a {
+    color: var(--primary);
+    text-decoration: underline;
+    text-decoration-color: oklch(0.55 0.18 145 / 0.35);
+    text-underline-offset: 2px;
+  }
+  a:hover {
+    text-decoration-color: var(--primary);
+  }
+
   button {
     cursor: pointer;
     border: 1px solid var(--border);
@@ -298,4 +313,25 @@
 }
 .link-btn:hover {
   text-decoration: underline;
+}
+
+/* Back-navigation link — rendered at the top of every non-home page via the
+   <BackLink> component. Muted by default (it's a secondary affordance, not
+   the page's primary content), warms to primary on hover. No underline — the
+   chevron icon signals it's a link. Unlayered so it overrides the base <a>
+   rule in @layer base. */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.88rem;
+  transition: color 0.15s;
+}
+.back-link:hover {
+  color: var(--primary);
+}
+.back-link svg {
+  margin-right: -3px;
 }

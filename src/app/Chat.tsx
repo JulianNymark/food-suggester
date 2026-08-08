@@ -92,11 +92,24 @@ export function Chat() {
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ maxHeight: "55vh", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
         {messages.length === 0 && (
-          <p className="muted" style={{ fontSize: "0.9rem", padding: "0.5rem 0" }}>
-            Tell the agent what you ate, ask what you&apos;re short on, or ask it
-            to suggest a meal. e.g. &ldquo;today i had a bowl of chana masala and
-            two chapatis&rdquo;.
-          </p>
+          <>
+            <p className="muted" style={{ fontSize: "0.9rem", padding: "0.5rem 0" }}>
+              Tell it what you ate, ask for meal suggestions, or point out
+              something that looks wrong.
+            </p>
+            <details style={{ marginBottom: "0.5rem" }}>
+              <summary className="muted" style={{ cursor: "pointer", fontSize: "0.85rem" }}>
+                What can it do?
+              </summary>
+              <div className="muted" style={{ fontSize: "0.85rem", marginTop: "0.5rem", lineHeight: 1.7 }}>
+                <p><strong>Log meals</strong> — describe what you ate in plain language; it breaks it into ingredients and looks up nutrition (USDA first, then the web).</p>
+                <p><strong>Suggest meals</strong> — checks your nutrient gaps and suggests meals using ingredients that cover what you&apos;re short on.</p>
+                <p><strong>Fix bad data</strong> — if a calorie count, nutrient, or ingredient match looks wrong, say so; it re-researches and corrects it.</p>
+                <p><strong>Set preferences</strong> — diet, allergies, dislikes, body weight, age, height, gender, activity level — these drive personalized calorie and nutrient targets.</p>
+                <p><strong>Ask about nutrition</strong> — &ldquo;what am I short on today?&rdquo;, &ldquo;how much protein do I need?&rdquo; — it looks up RDIs from authoritative sources.</p>
+              </div>
+            </details>
+          </>
         )}
         {messages.map((m, i) => (
           <div
@@ -152,7 +165,7 @@ export function Chat() {
               send(e as unknown as React.FormEvent);
             }
           }}
-          placeholder={"Message the dietitian… (Enter to send, Shift+Enter for a new line)\ne.g. today i had oats with banana for breakfast, a chicken salad for lunch, and two chapatis with dal for dinner"}
+          placeholder={"Message the dietitian… (Enter to send, Shift+Enter for new line)"}
           rows={4}
           style={{ width: "100%", minHeight: "120px", resize: "vertical" }}
           disabled={busy}

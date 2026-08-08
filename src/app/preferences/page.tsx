@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getUser } from "@/lib/auth";
 import { getPreferences } from "@/lib/preferences";
+import { BackLink } from "@/components/BackLink";
 import { PreferencesForm } from "./PreferencesForm";
 import { ProvidersForm } from "./ProvidersForm";
 
@@ -13,6 +14,7 @@ export default async function PreferencesPage() {
 
   return (
     <main className="site-main">
+      <BackLink href="/" label="Home" />
       <section className="card">
         <h1>Preferences</h1>
         <p className="muted">

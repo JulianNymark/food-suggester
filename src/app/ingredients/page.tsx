@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { getUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import Link from "next/link";
+import { BackLink } from "@/components/BackLink";
 
 export default async function IngredientsPage() {
   const me = await getUser();
@@ -13,6 +14,7 @@ export default async function IngredientsPage() {
 
   return (
     <main className="site-main">
+      <BackLink href="/" label="Home" />
       <section className="card">
         <h1>Ingredients</h1>
         <p className="muted">
