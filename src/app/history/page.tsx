@@ -83,19 +83,21 @@ export default async function HistoryPage() {
           const nutrition = mealNutrition(me.id, m.id, prefs);
           return (
             <section className="card" key={m.id} style={{ marginTop: "0.75rem", padding: "1.25rem" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <strong style={{ fontSize: "1rem" }}>{m.description}</strong>
-                  <span className="muted" style={{ fontSize: "0.8rem", marginLeft: 8 }}>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                <div className="min-w-0 flex-1">
+                  <strong className="break-words" style={{ fontSize: "1rem" }}>{m.description}</strong>
+                  <span className="muted block" style={{ fontSize: "0.8rem", marginTop: 2 }}>
                     {m.eaten_at}
                   </span>
                 </div>
-                <MealActions
-                  mealId={m.id}
-                  description={m.description}
-                  eatenAt={m.eaten_at}
-                  notes={m.notes}
-                />
+                <div className="flex w-full flex-col items-start gap-2 sm:w-auto sm:items-end">
+                  <MealActions
+                    mealId={m.id}
+                    description={m.description}
+                    eatenAt={m.eaten_at}
+                    notes={m.notes}
+                  />
+                </div>
               </div>
 
               {m.notes && <p className="muted" style={{ marginTop: 4, fontSize: "0.85rem" }}>{m.notes}</p>}

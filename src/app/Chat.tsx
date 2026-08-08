@@ -102,7 +102,7 @@ export function Chat() {
               <summary className="muted" style={{ cursor: "pointer", fontSize: "0.85rem" }}>
                 What can it do?
               </summary>
-              <div className="muted" style={{ fontSize: "0.85rem", marginTop: "0.5rem", lineHeight: 1.7, display: "grid", gridTemplateColumns: "minmax(110px, auto) 1fr", gap: "0.4rem 1rem" }}>
+              <div className="muted help-grid" style={{ fontSize: "0.85rem", marginTop: "0.5rem", lineHeight: 1.7 }}>
                 <strong>Log meals</strong>
                 <span>describe what you ate in plain language; it breaks it into ingredients and looks up nutrition (USDA first, then the web).</span>
                 <strong>Suggest meals</strong>

@@ -174,8 +174,8 @@ export function ProvidersForm({ initialTags }: { initialTags: string[] | null })
         choose. Click a column header to sort.
       </p>
 
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-sm">
+      <div className="overflow-x-auto" style={{ WebkitOverflowScrolling: "touch" }}>
+        <table className="w-full border-collapse text-sm" style={{ minWidth: 560 }}>
           <thead>
             <tr className="border-b border-border">
               <th className="py-2 px-2 text-left font-semibold w-10" scope="col">

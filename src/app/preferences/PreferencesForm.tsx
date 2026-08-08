@@ -312,9 +312,9 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
             onChange={(e) => setTimezone(e.target.value)}
             placeholder="e.g. Europe/Oslo"
             disabled={busy}
-            style={{ padding: 6, flex: 1 }}
+            style={{ padding: 6, flex: 1, minWidth: 0 }}
           />
-          <button type="button" onClick={detectTimezone} disabled={busy}>
+          <button type="button" onClick={detectTimezone} disabled={busy} style={{ flexShrink: 0 }}>
             Detect
           </button>
         </div>

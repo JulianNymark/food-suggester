@@ -100,7 +100,7 @@ export function MealActions({ mealId, description, eatenAt, notes }: Props) {
         onConfirm={del}
       />
       {editing && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10, padding: "0.75rem", background: "var(--background)", borderRadius: 8, border: "1px solid var(--border)" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10, padding: "0.75rem", background: "var(--background)", borderRadius: 8, border: "1px solid var(--border)", minWidth: "min(320px, 100%)" }}>
           <label style={{ fontSize: "0.85rem" }}>
             Description
             <input

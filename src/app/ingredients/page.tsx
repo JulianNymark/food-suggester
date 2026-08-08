@@ -33,9 +33,9 @@ export default async function IngredientsPage() {
       ) : (
         <section className="card" style={{ marginTop: "1rem" }}>
           <h2>{rows.length} stored</h2>
-          <ul style={{ columns: 2, columnGap: "2rem" }}>
+          <ul className="columns-1 gap-8 md:columns-2 md:gap-8">
             {rows.map((r) => (
-              <li key={r.id} style={{ marginBottom: 4 }}>
+              <li key={r.id} className="mb-1 break-inside-avoid">
                 <Link href={`/ingredients/${r.id}`}>{r.name}</Link>
               </li>
             ))}

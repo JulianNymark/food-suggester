@@ -129,7 +129,7 @@ export default function AdminActions({
           />
           Registration open (new users can self-register)
         </label>
-        <form onSubmit={saveMaxUsers} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <form onSubmit={saveMaxUsers} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <span>Max users:</span>
           <input
             type="number"

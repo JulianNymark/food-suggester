@@ -69,26 +69,28 @@ export default async function AdminPage() {
         {usageByUser.length === 0 ? (
           <p className="muted">No LLM calls recorded yet.</p>
         ) : (
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
-                <th style={{ padding: "4px 8px" }}>User</th>
-                <th style={{ padding: "4px 8px" }}>Requests</th>
-                <th style={{ padding: "4px 8px" }}>Tokens</th>
-                <th style={{ padding: "4px 8px" }}>Cost (USD)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {usageByUser.map((row) => (
-                <tr key={row.user_id ?? "unattributed"} style={{ borderBottom: "1px solid var(--border)" }}>
-                  <td style={{ padding: "4px 8px" }}>{row.username ?? "(unattributed / background)"}</td>
-                  <td style={{ padding: "4px 8px" }}>{row.requests}</td>
-                  <td style={{ padding: "4px 8px" }}>{row.total_tokens.toLocaleString()}</td>
-                  <td style={{ padding: "4px 8px" }}>${row.cost_usd.toFixed(4)}</td>
+          <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", minWidth: 420 }}>
+              <thead>
+                <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
+                  <th style={{ padding: "4px 8px" }}>User</th>
+                  <th style={{ padding: "4px 8px" }}>Requests</th>
+                  <th style={{ padding: "4px 8px" }}>Tokens</th>
+                  <th style={{ padding: "4px 8px" }}>Cost (USD)</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {usageByUser.map((row) => (
+                  <tr key={row.user_id ?? "unattributed"} style={{ borderBottom: "1px solid var(--border)" }}>
+                    <td style={{ padding: "4px 8px" }}>{row.username ?? "(unattributed / background)"}</td>
+                    <td style={{ padding: "4px 8px" }}>{row.requests}</td>
+                    <td style={{ padding: "4px 8px" }}>{row.total_tokens.toLocaleString()}</td>
+                    <td style={{ padding: "4px 8px" }}>${row.cost_usd.toFixed(4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 

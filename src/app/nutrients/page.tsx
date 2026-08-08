@@ -66,17 +66,19 @@ export default async function NutrientsPage() {
 
   function renderTable(items: Row[]) {
     return (
-      <table style={{ width: "100%", borderCollapse: "collapse" }}>
-        <thead>
-          <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
-            <th style={{ padding: 6 }}>Nutrient</th>
-            <th style={{ padding: 6 }}>Unit</th>
-            <th style={{ padding: 6 }}>RDI</th>
-            <th style={{ padding: 6 }}>Source</th>
-          </tr>
-        </thead>
-        <tbody>{items.map(renderRow)}</tbody>
-      </table>
+      <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 460 }}>
+          <thead>
+            <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
+              <th style={{ padding: 6 }}>Nutrient</th>
+              <th style={{ padding: 6 }}>Unit</th>
+              <th style={{ padding: 6 }}>RDI</th>
+              <th style={{ padding: 6 }}>Source</th>
+            </tr>
+          </thead>
+          <tbody>{items.map(renderRow)}</tbody>
+        </table>
+      </div>
     );
   }
 

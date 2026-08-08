@@ -71,36 +71,38 @@ export default async function AdminScanPage() {
             {f.kind === "overlap_conflict" ? "duplicate" : f.kind === "dangling_overlap_source" ? "dangling" : "unit mismatch"}
           </span>
         </div>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", marginTop: 8 }}>
-          <thead>
-            <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
-              <th style={{ padding: "4px 8px" }}>Slug</th>
-              <th style={{ padding: "4px 8px" }}>Name</th>
-              <th style={{ padding: "4px 8px" }}>Amount</th>
-              <th style={{ padding: "4px 8px" }}>Unit</th>
-              <th style={{ padding: "4px 8px" }}>Canonical</th>
-              <th style={{ padding: "4px 8px" }}>Source</th>
-            </tr>
-          </thead>
-          <tbody>
-            {f.rows.map((r) => (
-              <tr key={r.nutrient_slug} style={{ borderBottom: "1px solid var(--border)" }}>
-                <td style={{ padding: "4px 8px" }}><code>{r.nutrient_slug}</code></td>
-                <td style={{ padding: "4px 8px" }}>{r.nutrient_name ?? "—"}</td>
-                <td style={{ padding: "4px 8px" }}>{r.amount_per_100g}</td>
-                <td style={{ padding: "4px 8px" }}>{r.unit}</td>
-                <td style={{ padding: "4px 8px" }}>
-                  {r.canonical_unit && r.canonical_unit !== r.unit ? (
-                    <span style={{ color: "crimson" }}>{r.canonical_unit}</span>
-                  ) : (
-                    r.canonical_unit ?? "—"
-                  )}
-                </td>
-                <td style={{ padding: "4px 8px" }} className="muted">{r.source ?? "—"}</td>
+        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", marginTop: 8 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", minWidth: 520 }}>
+            <thead>
+              <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
+                <th style={{ padding: "4px 8px" }}>Slug</th>
+                <th style={{ padding: "4px 8px" }}>Name</th>
+                <th style={{ padding: "4px 8px" }}>Amount</th>
+                <th style={{ padding: "4px 8px" }}>Unit</th>
+                <th style={{ padding: "4px 8px" }}>Canonical</th>
+                <th style={{ padding: "4px 8px" }}>Source</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {f.rows.map((r) => (
+                <tr key={r.nutrient_slug} style={{ borderBottom: "1px solid var(--border)" }}>
+                  <td style={{ padding: "4px 8px" }}><code>{r.nutrient_slug}</code></td>
+                  <td style={{ padding: "4px 8px" }}>{r.nutrient_name ?? "—"}</td>
+                  <td style={{ padding: "4px 8px" }}>{r.amount_per_100g}</td>
+                  <td style={{ padding: "4px 8px" }}>{r.unit}</td>
+                  <td style={{ padding: "4px 8px" }}>
+                    {r.canonical_unit && r.canonical_unit !== r.unit ? (
+                      <span style={{ color: "crimson" }}>{r.canonical_unit}</span>
+                    ) : (
+                      r.canonical_unit ?? "—"
+                    )}
+                  </td>
+                  <td style={{ padding: "4px 8px" }} className="muted">{r.source ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         {f.affected && f.affected.length > 1 && (
           <div style={{ marginTop: 8 }}>
             <p className="muted" style={{ fontSize: "0.8rem", marginBottom: 4 }}>
@@ -145,24 +147,26 @@ export default async function AdminScanPage() {
         {overlaps.length === 0 ? (
           <p className="muted">None registered yet. The agent registers overlaps it spots via <code>register_nutrient_overlap</code>.</p>
         ) : (
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
-                <th style={{ padding: "4px 8px" }}>Duplicate</th>
-                <th style={{ padding: "4px 8px" }}>Canonical</th>
-                <th style={{ padding: "4px 8px" }}>Note</th>
-              </tr>
-            </thead>
-            <tbody>
-              {overlaps.map((o) => (
-                <tr key={`${o.source_slug}-${o.target_slug}`} style={{ borderBottom: "1px solid var(--border)" }}>
-                  <td style={{ padding: "4px 8px" }}><code>{o.source_slug}</code></td>
-                  <td style={{ padding: "4px 8px" }}><code>{o.target_slug}</code></td>
-                  <td style={{ padding: "4px 8px" }} className="muted">{o.note ?? "—"}</td>
+          <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", minWidth: 360 }}>
+              <thead>
+                <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
+                  <th style={{ padding: "4px 8px" }}>Duplicate</th>
+                  <th style={{ padding: "4px 8px" }}>Canonical</th>
+                  <th style={{ padding: "4px 8px" }}>Note</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {overlaps.map((o) => (
+                  <tr key={`${o.source_slug}-${o.target_slug}`} style={{ borderBottom: "1px solid var(--border)" }}>
+                    <td style={{ padding: "4px 8px" }}><code>{o.source_slug}</code></td>
+                    <td style={{ padding: "4px 8px" }}><code>{o.target_slug}</code></td>
+                    <td style={{ padding: "4px 8px" }} className="muted">{o.note ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 

@@ -199,11 +199,11 @@ export function HistoryCharts({
     <div>
       {rangeButtons}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         {/* Stacked bar — macros per day */}
         <div>
           <h3 style={{ fontSize: "0.85rem", marginBottom: 8, color: "var(--muted)" }}>Macros per day (g)</h3>
-          <ResponsiveContainer width="100%" height={180}>
+          <ResponsiveContainer width="100%" height={200}>
             <BarChart data={macros} margin={{ top: 4, right: 8, left: -16, bottom: 0 }}>
               <XAxis dataKey="date" fontSize={11} tickLine={false} axisLine={false} />
               <YAxis fontSize={11} tickLine={false} axisLine={false} />
@@ -219,7 +219,7 @@ export function HistoryCharts({
         {/* Line/area — % RDI trends */}
         <div>
           <h3 style={{ fontSize: "0.85rem", marginBottom: 8, color: "var(--muted)" }}>% RDI trends</h3>
-          <ResponsiveContainer width="100%" height={180}>
+          <ResponsiveContainer width="100%" height={200}>
             <AreaChart data={trends} margin={{ top: 4, right: 8, left: -16, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
               <XAxis dataKey="date" fontSize={11} tickLine={false} axisLine={false} />
@@ -244,8 +244,8 @@ export function HistoryCharts({
         {/* Radar — nutrient coverage */}
         <div>
           <h3 style={{ fontSize: "0.85rem", marginBottom: 8, color: "var(--muted)" }}>Avg % RDI coverage</h3>
-          <ResponsiveContainer width="100%" height={200}>
-            <RadarChart data={radar} outerRadius="75%">
+          <ResponsiveContainer width="100%" height={240}>
+            <RadarChart data={radar} outerRadius="70%">
               <PolarGrid stroke="var(--border)" />
               <PolarAngleAxis dataKey="nutrient" fontSize={10} tick={{ fill: "var(--muted)" }} />
               <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />

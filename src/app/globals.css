@@ -160,8 +160,11 @@
   }
 }
 
-/* old CSS compat — pages not yet migrated to tailwind */
+/* old CSS compat — pages not yet migrated to tailwind.
+   Base = desktop (lg+). Mobile overrides in max-width below so that
+   !important on .card margins stays scoped to mobile only. */
 .site-header {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 1.5rem;
@@ -175,18 +178,21 @@
   color: var(--primary);
   text-decoration: none;
   letter-spacing: -0.01em;
+  white-space: nowrap;
 }
-.site-header nav {
+.site-nav-desktop {
   display: flex;
   gap: 1.25rem;
+  margin-right: auto;
 }
-.site-header nav a {
+.site-nav-desktop a {
   color: var(--muted);
   text-decoration: none;
   font-size: 0.9rem;
+  white-space: nowrap;
   transition: color 0.15s;
 }
-.site-header nav a:hover {
+.site-nav-desktop a:hover {
   color: var(--foreground);
 }
 .site-main {
@@ -199,6 +205,50 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 1.75rem;
+}
+@media (max-width: 63.99rem) {
+  .site-header {
+    gap: 0.75rem;
+    padding: 0.625rem 1rem;
+  }
+  .site-nav-desktop {
+    display: none;
+  }
+  .site-main {
+    padding: 1rem 1rem 2.5rem;
+  }
+  .card {
+    border: none;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    padding: 1.75rem 1rem;
+    margin: 0 -1rem !important;
+  }
+  .card h1 {
+    font-size: 1.8rem;
+    margin-bottom: 0.75rem;
+  }
+  .card h2 {
+    font-size: 1.35rem;
+    margin-bottom: 1rem;
+  }
+  .card > p {
+    margin-top: 0.5rem;
+  }
+  h1 {
+    font-size: 1.8rem;
+  }
+  h2 {
+    font-size: 1.35rem;
+  }
+  h3 {
+    font-size: 1.1rem;
+  }
+  .nutrient-group-header {
+    font-size: 1.25rem;
+    margin-top: 2rem;
+    margin-bottom: 1rem;
+  }
 }
 .card h1 {
   margin-bottom: 0.5rem;
@@ -226,20 +276,55 @@
    every row (all rows share the same container width), which is what
    actually lines the bars up. Name overflow is caught by the ellipsis on
    .nutri-name; the full name is always still available via the info icon. */
+/* Mobile-first: name + amount on the first line, bar + star on the second
+   line. The star sits on the same "motion line" as the bar — when the bar
+   fills up, the star lights up right beside it. The 4-column grid
+   (name | bar | amount | star) only kicks in at lg+ where there's room for
+   the bar to sit inline. */
 .nutri-row {
   display: grid;
-  grid-template-columns: 140px minmax(0, 1fr) 140px 22px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name  amount"
+    "bar   star";
   align-items: center;
-  column-gap: 12px;
-  padding: 6px 0;
+  column-gap: 8px;
+  row-gap: 2px;
+  padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }
 .nutri-row:last-child {
   border-bottom: none;
 }
 .nutri-row--compact {
-  grid-template-columns: 112px minmax(0, 1fr) 140px 20px;
-  padding: 4px 0;
+  padding: 6px 0;
+}
+.nutri-name {
+  grid-area: name;
+}
+.nutri-bar-cell {
+  grid-area: bar;
+  min-width: 0;
+}
+.nutri-amount {
+  grid-area: amount;
+}
+.nutri-star {
+  grid-area: star;
+  align-self: center;
+}
+@media (min-width: 64rem) {
+  .nutri-row {
+    grid-template-columns: 140px minmax(0, 1fr) 140px 22px;
+    grid-template-areas: "name bar amount star";
+    column-gap: 12px;
+    row-gap: 0;
+    padding: 6px 0;
+  }
+  .nutri-row--compact {
+    grid-template-columns: 112px minmax(0, 1fr) 140px 20px;
+    padding: 4px 0;
+  }
 }
 .nutri-name {
   display: flex;
@@ -247,15 +332,16 @@
   gap: 6px;
   font-size: 0.9rem;
   min-width: 0;
+}
+.nutri-name-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 .nutri-row--compact .nutri-name {
   font-size: 0.82rem;
-}
-.nutri-bar-cell {
-  min-width: 0;
 }
 .nutri-amount {
   font-size: 0.85rem;
@@ -345,4 +431,28 @@
 }
 .back-link svg {
   margin-right: -3px;
+}
+
+/* Per-meal sub-cards on the home page — visually subordinate to the
+   "Today's nutrition" summary above them. A subtle background tint +
+   rounded corners distinguishes them from the parent card without
+   adding a dividing line inside a card. */
+.meal-subcard {
+  background: oklch(0.965 0.001 100);
+  border-radius: 8px;
+  padding: 0.75rem 0.875rem;
+}
+
+/* "What can it do?" help grid in the chat — stacks label above description
+   on mobile, 2-column grid on sm+. */
+.help-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.3rem;
+}
+@media (min-width: 40rem) {
+  .help-grid {
+    grid-template-columns: minmax(90px, auto) 1fr;
+    gap: 0.4rem 1rem;
+  }
 }

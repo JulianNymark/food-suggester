@@ -138,8 +138,8 @@ function NutrientRow({
   return (
     <div className={`nutri-row${compact ? " nutri-row--compact" : ""}`}>
       <span className="nutri-name">
-        {n.name}
-        {!compact && <InfoButton label={n.name} description={description} detail={detail} />}
+        <span className="nutri-name-text">{n.name}</span>
+        {!compact && <InfoButton label={n.name} description={description} detail={detail} className="flex-shrink-0" />}
       </span>
       <span className="nutri-bar-cell">
         {hasRdi ? (

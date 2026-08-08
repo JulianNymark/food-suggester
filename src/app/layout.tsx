@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { parseSessionCookie, getUser } from "@/lib/auth";
@@ -6,12 +6,19 @@ import { getDb } from "@/lib/db";
 import { getPreferences } from "@/lib/preferences";
 import LogoutButton from "./LogoutButton";
 import { TimezoneSync } from "./TimezoneSync";
+import { MobileNav } from "./MobileNav";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Food Suggester",
   description:
     "An LLM dietitian agent that tracks what you ate, fetches nutrition data, and suggests meals that cover your nutrient gaps.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export const dynamic = "force-dynamic";
@@ -52,7 +59,9 @@ function HeaderUser({
         {user.username}
         {user.is_admin ? " · admin" : ""}
       </span>
-      <LogoutButton />
+      <span className="hidden lg:inline-flex">
+        <LogoutButton />
+      </span>
     </span>
   );
 }
@@ -74,19 +83,26 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const user = await getHeaderUser();
+  const navLinks = [
+    { href: "/history", label: "History" },
+    { href: "/ingredients", label: "Ingredients" },
+    { href: "/nutrients", label: "Nutrients" },
+    { href: "/preferences", label: "Preferences" },
+    ...(user?.is_admin ? [{ href: "/admin", label: "Admin" }] : []),
+  ];
+
   return (
     <html lang="en">
       <body>
         <header className="site-header">
           <Link href="/" className="brand">Food Suggester</Link>
-          <nav>
-            <Link href="/history">History</Link>
-            <Link href="/ingredients">Ingredients</Link>
-            <Link href="/nutrients">Nutrients</Link>
-            <Link href="/preferences">Preferences</Link>
-            {user?.is_admin && <Link href="/admin">Admin</Link>}
+          <nav className="site-nav-desktop">
+            {navLinks.map((l) => (
+              <Link key={l.href} href={l.href}>{l.label}</Link>
+            ))}
           </nav>
           <HeaderUser user={user} />
+          <MobileNav links={navLinks} showLogout={!!user} />
         </header>
         <main className="site-main">{children}</main>
         <MaybeTimezoneSync />
