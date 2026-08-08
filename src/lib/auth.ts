@@ -59,18 +59,20 @@ export function verifyPassword(password: string, stored: string): boolean {
   return timingSafeEqual(test, hashBuf);
 }
 
-// ---- signed cookie session: payload = `${userId}:${exp}` ----
+// ---- signed cookie session: payload = `${publicId}:${exp}` ----
+// The cookie carries the user's opaque public_id (never the integer PK), so a
+// post-wipe id reuse can't make a stale cookie resolve to a different user.
 function sign(payload: string): string {
   return createHmac("sha256", getSecret()).update(payload).digest("hex");
 }
 
-export function makeSessionCookie(userId: number): string {
+export function makeSessionCookie(publicId: string): string {
   const exp = Math.floor(Date.now() / 1000) + SESSION_TTL;
-  const payload = `${userId}:${exp}`;
+  const payload = `${publicId}:${exp}`;
   return Buffer.from(`${payload}:${sign(payload)}`, "utf8").toString("base64url");
 }
 
-export function parseSessionCookie(raw: string | undefined): number | null {
+export function parseSessionCookie(raw: string | undefined): string | null {
   if (!raw) return null;
   let decoded: string;
   try {
@@ -78,38 +80,49 @@ export function parseSessionCookie(raw: string | undefined): number | null {
   } catch {
     return null;
   }
-  const parts = decoded.split(":");
-  if (parts.length !== 3) return null;
-  const userId = Number(parts[0]);
-  const exp = Number(parts[1]);
-  const mac = parts[2];
-  if (!Number.isInteger(userId) || userId < 1) return null;
+  const sep1 = decoded.indexOf(":");
+  const sep2 = decoded.lastIndexOf(":");
+  if (sep1 < 0 || sep2 <= sep1) return null;
+  const publicId = decoded.slice(0, sep1);
+  const exp = Number(decoded.slice(sep1 + 1, sep2));
+  const mac = decoded.slice(sep2 + 1);
+  if (!publicId) return null;
   if (!Number.isInteger(exp) || exp < Math.floor(Date.now() / 1000)) return null;
-  const expected = sign(`${userId}:${exp}`);
+  const expected = sign(`${publicId}:${exp}`);
   if (mac.length !== expected.length) return null;
   if (!timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) return null;
-  return userId;
+  return publicId;
 }
 
 // ---- current user ----
+// `id` is the internal integer PK (used for FK joins server-side); `public_id`
+// is the opaque random id exposed externally. Never serialize `id` to a client.
 export type PublicUser = {
   id: number;
+  public_id: string;
   username: string;
   is_admin: boolean;
 };
 
 export async function getUser(): Promise<PublicUser | null> {
   const store = await cookies();
-  const userId = parseSessionCookie(store.get(COOKIE_NAME)?.value);
-  if (userId == null) return null;
+  const publicId = parseSessionCookie(store.get(COOKIE_NAME)?.value);
+  if (publicId == null) return null;
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT id, username, is_admin FROM users WHERE id = ?`,
+      `SELECT id, public_id, username, is_admin FROM users WHERE public_id = ?`,
     )
-    .get(userId) as { id: number; username: string; is_admin: number } | undefined;
+    .get(publicId) as
+    | { id: number; public_id: string; username: string; is_admin: number }
+    | undefined;
   if (!row) return null;
-  return { id: row.id, username: row.username, is_admin: !!row.is_admin };
+  return {
+    id: row.id,
+    public_id: row.public_id,
+    username: row.username,
+    is_admin: !!row.is_admin,
+  };
 }
 
 export async function requireUser(): Promise<PublicUser> {
@@ -125,9 +138,9 @@ export async function requireAdmin(): Promise<PublicUser> {
   return u;
 }
 
-export async function setSessionCookie(userId: number): Promise<void> {
+export async function setSessionCookie(publicId: string): Promise<void> {
   const store = await cookies();
-  store.set(COOKIE_NAME, makeSessionCookie(userId), {
+  store.set(COOKIE_NAME, makeSessionCookie(publicId), {
     httpOnly: true,
     sameSite: "lax",
     secure: isProd,

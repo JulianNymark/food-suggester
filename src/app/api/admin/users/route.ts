@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { getDb, newPublicId } from "@/lib/db";
 import { requireAdmin, hashPassword } from "@/lib/auth";
 import { apiError, handleApiError, json } from "@/lib/api";
 
@@ -8,10 +8,10 @@ export async function GET() {
     const db = getDb();
     const users = db
       .prepare(
-        `SELECT id, username, is_admin, created_at FROM users ORDER BY id`,
+        `SELECT public_id, username, is_admin, created_at FROM users ORDER BY id`,
       )
       .all() as {
-      id: number;
+      public_id: string;
       username: string;
       is_admin: number;
       created_at: string;
@@ -53,12 +53,11 @@ export async function POST(req: Request) {
         `User limit reached (${settings.max_users}). Raise max_users first.`,
       );
     try {
-      const info = db
-        .prepare(
-          `INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, ?)`,
-        )
-        .run(username, hashPassword(password), isAdmin ? 1 : 0);
-      return json({ ok: true, id: Number(info.lastInsertRowid) });
+      const publicId = newPublicId();
+      db.prepare(
+        `INSERT INTO users (public_id, username, password_hash, is_admin) VALUES (?, ?, ?, ?)`,
+      ).run(publicId, username, hashPassword(password), isAdmin ? 1 : 0);
+      return json({ ok: true, public_id: publicId });
     } catch {
       return apiError(409, "exists", "Username already taken.");
     }

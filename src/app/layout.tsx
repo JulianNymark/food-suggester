@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { parseSessionCookie } from "@/lib/auth";
+import { parseSessionCookie, getUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { getPreferences } from "@/lib/preferences";
 import LogoutButton from "./LogoutButton";
@@ -16,21 +16,30 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-async function HeaderUser() {
+// Single cookie read for the whole header: drives the nav (admin link only
+// for admins) and the user area. Returns the resolved user, or null when
+// logged out / session stale (e.g. after a delete or DB wipe).
+async function getHeaderUser(): Promise<{
+  username: string;
+  is_admin: boolean;
+} | null> {
   const store = await cookies();
-  const userId = parseSessionCookie(store.get("fs_sess")?.value);
-  if (userId == null) {
-    return (
-      <span className="muted" style={{ marginLeft: "auto" }}>
-        <Link href="/login">Log in</Link>
-      </span>
-    );
-  }
+  const publicId = parseSessionCookie(store.get("fs_sess")?.value);
+  if (publicId == null) return null;
   const db = getDb();
   const row = db
-    .prepare(`SELECT username, is_admin FROM users WHERE id = ?`)
-    .get(userId) as { username: string; is_admin: number } | undefined;
-  if (!row) {
+    .prepare(`SELECT username, is_admin FROM users WHERE public_id = ?`)
+    .get(publicId) as { username: string; is_admin: number } | undefined;
+  if (!row) return null;
+  return { username: row.username, is_admin: !!row.is_admin };
+}
+
+function HeaderUser({
+  user,
+}: {
+  user: { username: string; is_admin: boolean } | null;
+}) {
+  if (!user) {
     return (
       <span className="muted" style={{ marginLeft: "auto" }}>
         <Link href="/login">Log in</Link>
@@ -40,8 +49,8 @@ async function HeaderUser() {
   return (
     <span style={{ marginLeft: "auto", display: "flex", gap: 12, alignItems: "center" }}>
       <span className="muted">
-        {row.username}
-        {row.is_admin ? " · admin" : ""}
+        {user.username}
+        {user.is_admin ? " · admin" : ""}
       </span>
       <LogoutButton />
     </span>
@@ -52,10 +61,9 @@ async function HeaderUser() {
 // "today" (nutrition summary, agent gap-checking) matches the user's local
 // day. Only renders (and only fires its one PUT) if logged in and unset.
 async function MaybeTimezoneSync() {
-  const store = await cookies();
-  const userId = parseSessionCookie(store.get("fs_sess")?.value);
-  if (userId == null) return null;
-  const prefs = getPreferences(userId);
+  const me = await getUser();
+  if (!me) return null;
+  const prefs = getPreferences(me.id);
   if (prefs.timezone_set) return null;
   return <TimezoneSync />;
 }
@@ -65,6 +73,7 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const user = await getHeaderUser();
   return (
     <html lang="en">
       <body>
@@ -75,9 +84,9 @@ export default async function RootLayout({
             <Link href="/ingredients">Ingredients</Link>
             <Link href="/nutrients">Nutrients</Link>
             <Link href="/preferences">Preferences</Link>
-            <Link href="/admin">Admin</Link>
+            {user?.is_admin && <Link href="/admin">Admin</Link>}
           </nav>
-          <HeaderUser />
+          <HeaderUser user={user} />
         </header>
         <main className="site-main">{children}</main>
         <MaybeTimezoneSync />

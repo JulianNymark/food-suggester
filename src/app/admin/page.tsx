@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
-import { getLlmUsageByUser } from "@/lib/usage";
+import { getApiQuota, getLlmUsageByUser, getLlmUsageTotals, getLlmUsageTotalsForUser } from "@/lib/usage";
 import { BackLink } from "@/components/BackLink";
 import AdminActions from "./AdminActions";
 import DangerZone from "./DangerZone";
@@ -23,23 +23,39 @@ export default async function AdminPage() {
 
   const db = getDb();
   const users = db
-    .prepare(`SELECT id, username, is_admin, created_at FROM users ORDER BY id`)
-    .all() as { id: number; username: string; is_admin: number; created_at: string }[];
+    .prepare(`SELECT public_id, username, is_admin, created_at FROM users ORDER BY id`)
+    .all() as { public_id: string; username: string; is_admin: number; created_at: string }[];
   const settings = db
     .prepare(`SELECT registration_open, max_users FROM settings WHERE id = 1`)
     .get() as { registration_open: number; max_users: number };
   const usageByUser = getLlmUsageByUser();
+  const usda = getApiQuota("usda");
+  const llmGlobal = getLlmUsageTotals();
+  const llmMine = getLlmUsageTotalsForUser(me.id);
 
   return (
     <main className="site-main">
       <BackLink href="/" label="Home" />
       <AdminActions
-        meId={me.id}
+        mePublicId={me.public_id}
         registrationOpen={!!settings.registration_open}
         maxUsers={settings.max_users}
         userCount={users.length}
         users={users.map((u) => ({ ...u, is_admin: !!u.is_admin }))}
       />
+
+      <section className="card" style={{ marginTop: "1rem" }}>
+        <h2>Usage</h2>
+        <p className="muted" style={{ fontSize: "0.9rem" }}>
+          {usda && usda.remaining != null && usda.limit_value != null
+            ? `USDA API: ${usda.remaining}/${usda.limit_value} requests left this hour (as of last call${usda.updated_at ? `, ${new Date(usda.updated_at).toLocaleString()}` : ""}).`
+            : "USDA API: no quota data yet."}
+        </p>
+        <p className="muted" style={{ fontSize: "0.9rem" }}>
+          LLM cost: ${llmMine.cost_usd.toFixed(4)} (you, {llmMine.requests} calls) · ${llmGlobal.cost_usd.toFixed(4)} (all users, {llmGlobal.requests} calls).
+        </p>
+      </section>
+
       <section className="card" style={{ marginTop: "1rem" }}>
         <h2>Data scan</h2>
         <p className="muted">

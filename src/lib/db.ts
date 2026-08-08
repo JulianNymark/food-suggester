@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NUTRIENT_SEED } from "@/lib/nutrientSeed";
@@ -8,9 +9,16 @@ const DB_PATH = join(DATA_DIR, "food.db");
 
 let _db: Database.Database | null = null;
 
+// Opaque, non-sequential external user id (16 random bytes, base64url ≈ 22 chars).
+// Used in the session cookie, API responses, and admin URLs — never the integer PK.
+export function newPublicId(): string {
+  return randomBytes(16).toString("base64url");
+}
+
 const SCHEMA = /* sql */ `
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  public_id     TEXT NOT NULL UNIQUE,   -- opaque random base64url (~22 chars); the only id ever exposed externally (cookies, API, admin URLs)
   username      TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   is_admin      INTEGER NOT NULL DEFAULT 0,
@@ -162,6 +170,24 @@ function migrate(db: Database.Database) {
   if (!has.has("password_hash")) {
     db.exec(`ALTER TABLE users ADD COLUMN password_hash TEXT`);
     db.exec(`UPDATE users SET password_hash = '!:unset' WHERE password_hash IS NULL`);
+  }
+  if (!has.has("public_id")) {
+    db.exec(`ALTER TABLE users ADD COLUMN public_id TEXT`);
+    // Backfill existing rows with fresh opaque ids. Retry on the (astronomically
+    // unlikely) UNIQUE collision so a backfill never partial-fails.
+    const rows = db.prepare(`SELECT id FROM users WHERE public_id IS NULL`).all() as { id: number }[];
+    const upd = db.prepare(`UPDATE users SET public_id = ? WHERE id = ? AND public_id IS NULL`);
+    for (const row of rows) {
+      for (;;) {
+        try {
+          upd.run(newPublicId(), row.id);
+          break;
+        } catch {
+          // collision — try another
+        }
+      }
+    }
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_public_id ON users(public_id)`);
   }
   const settingsCols = db
     .prepare(`PRAGMA table_info(settings)`)

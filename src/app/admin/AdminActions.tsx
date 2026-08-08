@@ -4,16 +4,16 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 
-type User = { id: number; username: string; is_admin: boolean; created_at: string };
+type User = { public_id: string; username: string; is_admin: boolean; created_at: string };
 
 export default function AdminActions({
-  meId,
+  mePublicId,
   registrationOpen,
   maxUsers,
   userCount,
   users,
 }: {
-  meId: number;
+  mePublicId: string;
   registrationOpen: boolean;
   maxUsers: number;
   userCount: number;
@@ -26,8 +26,8 @@ export default function AdminActions({
   const [newP, setNewP] = useState("");
   const [newAdmin, setNewAdmin] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [pwDrafts, setPwDrafts] = useState<Record<number, string>>({});
-  const [delTarget, setDelTarget] = useState<{ id: number; username: string } | null>(null);
+  const [pwDrafts, setPwDrafts] = useState<Record<string, string>>({});
+  const [delTarget, setDelTarget] = useState<{ public_id: string; username: string } | null>(null);
 
   async function toggleReg() {
     const next = !regOpen;
@@ -73,8 +73,8 @@ export default function AdminActions({
     }
   }
 
-  async function setAdmin(id: number, makeAdmin: boolean) {
-    const res = await fetch(`/api/admin/users/${id}`, {
+  async function setAdmin(publicId: string, makeAdmin: boolean) {
+    const res = await fetch(`/api/admin/users/${publicId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ is_admin: makeAdmin }),
@@ -86,19 +86,19 @@ export default function AdminActions({
     }
   }
 
-  async function setPassword(id: number) {
-    const password = pwDrafts[id] ?? "";
+  async function setPassword(publicId: string) {
+    const password = pwDrafts[publicId] ?? "";
     if (password.length < 4) {
       setMsg("Password must be at least 4 characters.");
       return;
     }
-    const res = await fetch(`/api/admin/users/${id}`, {
+    const res = await fetch(`/api/admin/users/${publicId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password }),
     });
     if (res.ok) {
-      setPwDrafts((d) => ({ ...d, [id]: "" }));
+      setPwDrafts((d) => ({ ...d, [publicId]: "" }));
       setMsg(null);
       router.refresh();
     } else {
@@ -109,7 +109,7 @@ export default function AdminActions({
 
   async function delUser() {
     if (!delTarget) return;
-    const res = await fetch(`/api/admin/users/${delTarget.id}`, {
+    const res = await fetch(`/api/admin/users/${delTarget.public_id}`, {
       method: "DELETE",
     });
     if (res.ok) router.refresh();
@@ -176,7 +176,7 @@ export default function AdminActions({
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {users.map((u) => (
             <div
-              key={u.id}
+              key={u.public_id}
               style={{
                 border: "1px solid var(--border)",
                 borderRadius: 8,
@@ -195,7 +195,6 @@ export default function AdminActions({
                   fontSize: "0.95rem",
                 }}
               >
-                <span style={{ color: "var(--muted)", minWidth: 28 }}>#{u.id}</span>
                 <strong style={{ fontSize: "1rem" }}>{u.username}</strong>
                 <span className="muted">{u.is_admin ? "admin" : "user"}</span>
                 <span className="muted" style={{ fontSize: "0.82rem" }}>
@@ -211,24 +210,24 @@ export default function AdminActions({
                 }}
               >
                 <button
-                  onClick={() => setAdmin(u.id, !u.is_admin)}
-                  disabled={u.id === meId}
+                  onClick={() => setAdmin(u.public_id, !u.is_admin)}
+                  disabled={u.public_id === mePublicId}
                 >
                   {u.is_admin ? "Demote" : "Promote"}
                 </button>
                 <input
                   type="password"
                   placeholder="new password"
-                  value={pwDrafts[u.id] ?? ""}
+                  value={pwDrafts[u.public_id] ?? ""}
                   onChange={(e) =>
-                    setPwDrafts((d) => ({ ...d, [u.id]: e.target.value }))
+                    setPwDrafts((d) => ({ ...d, [u.public_id]: e.target.value }))
                   }
                   style={{ width: 200, flexGrow: 1, maxWidth: 320 }}
                 />
-                <button onClick={() => setPassword(u.id)}>Set password</button>
+                <button onClick={() => setPassword(u.public_id)}>Set password</button>
                 <button
-                  onClick={() => setDelTarget({ id: u.id, username: u.username })}
-                  disabled={u.id === meId}
+                  onClick={() => setDelTarget({ public_id: u.public_id, username: u.username })}
+                  disabled={u.public_id === mePublicId}
                 >
                   Delete
                 </button>

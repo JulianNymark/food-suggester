@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { getDb, newPublicId } from "@/lib/db";
 import { hashPassword, setSessionCookie } from "@/lib/auth";
 import { apiError, handleApiError, json } from "@/lib/api";
 
@@ -36,12 +36,13 @@ export async function POST(req: Request) {
       );
 
     try {
+      const publicId = newPublicId();
       const info = db
         .prepare(
-          `INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, ?)`,
+          `INSERT INTO users (public_id, username, password_hash, is_admin) VALUES (?, ?, ?, ?)`,
         )
-        .run(username, hashPassword(password), count === 0 ? 1 : 0);
-      await setSessionCookie(Number(info.lastInsertRowid));
+        .run(publicId, username, hashPassword(password), count === 0 ? 1 : 0);
+      await setSessionCookie(publicId);
       return json({ ok: true, created: true });
     } catch {
       return apiError(409, "exists", "Username already taken.");

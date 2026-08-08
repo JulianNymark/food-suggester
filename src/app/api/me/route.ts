@@ -22,7 +22,11 @@ export async function GET() {
         }
       | undefined;
     return json({
-      user: u,
+      user: {
+        public_id: u.public_id,
+        username: u.username,
+        is_admin: u.is_admin,
+      },
       preferences: prefs
         ? {
             ...prefs,

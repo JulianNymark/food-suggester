@@ -14,14 +14,14 @@ export async function POST(req: Request) {
 
     const db = getDb();
     const existing = db
-      .prepare(`SELECT id, password_hash FROM users WHERE username = ?`)
-      .get(username) as { id: number; password_hash: string } | undefined;
+      .prepare(`SELECT public_id, password_hash FROM users WHERE username = ?`)
+      .get(username) as { public_id: string; password_hash: string } | undefined;
 
     if (!existing)
       return apiError(404, "not_found", "No such user. Register first.");
     if (!verifyPassword(password, existing.password_hash))
       return apiError(401, "wrong_password", "Incorrect password.");
-    await setSessionCookie(existing.id);
+    await setSessionCookie(existing.public_id);
     return json({ ok: true });
   } catch (e) {
     return handleApiError(e);
