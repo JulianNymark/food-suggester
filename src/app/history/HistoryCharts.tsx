@@ -315,6 +315,7 @@ function CalendarHeatmap({
           color: "var(--muted)",
           font: { size: 10 },
           maxRotation: 0,
+          autoSkip: false,
         },
       },
       y: {
