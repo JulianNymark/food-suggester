@@ -137,41 +137,45 @@ function NutrientRow({
 
   return (
     <div className={`nutri-row${compact ? " nutri-row--compact" : ""}`}>
-      <span className="nutri-name">
-        <span className="nutri-name-text">{n.name}</span>
-        {!compact && <InfoButton label={n.name} description={description} detail={detail} className="flex-shrink-0" />}
-      </span>
-      <span className="nutri-bar-cell">
-        {hasRdi ? (
-          <progress
-            value={Math.min(n.pct!, 100)}
-            max={100}
-            style={{
-              ...(compact ? { height: "6px" } : undefined),
-              ...(fill ? ({ "--progress-fill": fill } as CSSProperties) : undefined),
-            }}
-          />
-        ) : (
-          <span className="nutri-unbounded" title={noRdiReason(n.slug)}>
-            no set limit
-          </span>
-        )}
-      </span>
-      <span className="nutri-amount">
-        <strong>{fmtAmount(n.amount)}</strong> {n.unit}
-        {hasRdi && <> · {fmtPct(n.pct!)}%</>}
-      </span>
-      <span className="nutri-star">
-        {hasRdi && n.rdi_kind === "target" && (
-          <Star
-            className={compact ? "h-4 w-4" : "h-[18px] w-[18px]"}
-            fill={(n.pct ?? 0) >= 100 ? "oklch(0.82 0.17 85)" : "none"}
-            strokeWidth={1.5}
-            style={{ color: (n.pct ?? 0) >= 100 ? "oklch(0.82 0.17 85)" : "var(--border)" }}
-            aria-label={(n.pct ?? 0) >= 100 ? "Target met" : "Target not yet met"}
-          />
-        )}
-      </span>
+      <div className="nutri-row-top">
+        <span className="nutri-name">
+          <span className="nutri-name-text">{n.name}</span>
+          {!compact && <InfoButton label={n.name} description={description} detail={detail} className="flex-shrink-0" />}
+        </span>
+        <span className="nutri-amount">
+          <strong>{fmtAmount(n.amount)}</strong> {n.unit}
+          {hasRdi && <> · {fmtPct(n.pct!)}%</>}
+        </span>
+      </div>
+      <div className="nutri-row-bottom">
+        <span className="nutri-bar-cell">
+          {hasRdi ? (
+            <progress
+              value={Math.min(n.pct!, 100)}
+              max={100}
+              style={{
+                ...(compact ? { height: "6px" } : undefined),
+                ...(fill ? ({ "--progress-fill": fill } as CSSProperties) : undefined),
+              }}
+            />
+          ) : (
+            <span className="nutri-unbounded" title={noRdiReason(n.slug)}>
+              no set limit
+            </span>
+          )}
+        </span>
+        <span className="nutri-star">
+          {hasRdi && n.rdi_kind === "target" && (
+            <Star
+              className={compact ? "h-4 w-4" : "h-[18px] w-[18px]"}
+              fill={(n.pct ?? 0) >= 100 ? "oklch(0.82 0.17 85)" : "none"}
+              strokeWidth={1.5}
+              style={{ color: (n.pct ?? 0) >= 100 ? "oklch(0.82 0.17 85)" : "var(--border)" }}
+              aria-label={(n.pct ?? 0) >= 100 ? "Target met" : "Target not yet met"}
+            />
+          )}
+        </span>
+      </div>
     </div>
   );
 }

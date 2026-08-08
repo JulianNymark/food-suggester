@@ -276,20 +276,16 @@
    every row (all rows share the same container width), which is what
    actually lines the bars up. Name overflow is caught by the ellipsis on
    .nutri-name; the full name is always still available via the info icon. */
-/* Mobile-first: name + amount on the first line, bar + star on the second
-   line. The star sits on the same "motion line" as the bar — when the bar
-   fills up, the star lights up right beside it. The 4-column grid
-   (name | bar | amount | star) only kicks in at lg+ where there's room for
-   the bar to sit inline. */
+/* Mobile: two flex rows — top (name + amount) is decoupled from bottom
+   (bar + star). The bar is flex:1 so it always has the same width as every
+   other bar, and the star is a fixed-width cell so it always sits the same
+   distance from the bar's end. Desktop: the wrapper divs get
+   display:contents so the four children participate in a single 4-column
+   grid (name | bar | amount | star) — same visual as before. */
 .nutri-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "name  amount"
-    "bar   star";
-  align-items: center;
-  column-gap: 8px;
-  row-gap: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }
@@ -299,32 +295,50 @@
 .nutri-row--compact {
   padding: 6px 0;
 }
-.nutri-name {
-  grid-area: name;
+.nutri-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nutri-row-bottom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .nutri-bar-cell {
-  grid-area: bar;
+  flex: 1 1 auto;
   min-width: 0;
 }
-.nutri-amount {
-  grid-area: amount;
-}
 .nutri-star {
-  grid-area: star;
-  align-self: center;
+  flex: 0 0 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.nutri-row--compact .nutri-star {
+  flex-basis: 20px;
 }
 @media (min-width: 64rem) {
   .nutri-row {
+    display: grid;
     grid-template-columns: 140px minmax(0, 1fr) 140px 22px;
-    grid-template-areas: "name bar amount star";
+    align-items: center;
     column-gap: 12px;
-    row-gap: 0;
     padding: 6px 0;
   }
   .nutri-row--compact {
     grid-template-columns: 112px minmax(0, 1fr) 140px 20px;
     padding: 4px 0;
   }
+  .nutri-row-top,
+  .nutri-row-bottom {
+    display: contents;
+  }
+  .nutri-name { order: 1; }
+  .nutri-bar-cell { order: 2; }
+  .nutri-amount { order: 3; }
+  .nutri-star { order: 4; }
 }
 .nutri-name {
   display: flex;

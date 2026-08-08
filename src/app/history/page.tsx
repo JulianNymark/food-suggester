@@ -1,21 +1,13 @@
 import { redirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
-import { listMeals, mealNutrition, nutritionByDayRange, nutritionSummary } from "@/lib/meals";
+import { listMeals, mealNutrition, nutritionByDayRange } from "@/lib/meals";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
-import { NutritionBreakdown } from "@/components/NutritionBreakdown";
+import { dateOffset, dateAdd } from "@/lib/time";
 import { BackLink } from "@/components/BackLink";
-import { HistoryCharts } from "./HistoryCharts";
-import Link from "next/link";
-import { MealActions } from "./MealActions";
+import { HistoryCharts, type MealWithData } from "./HistoryCharts";
 
 export const dynamic = "force-dynamic";
-
-function dateOffset(days: number, from: string): string {
-  const d = new Date(from + "T00:00:00");
-  d.setDate(d.getDate() - days);
-  return d.toISOString().slice(0, 10);
-}
 
 export default async function HistoryPage() {
   const me = await getUser();
@@ -37,14 +29,31 @@ export default async function HistoryPage() {
     ? new Intl.DateTimeFormat("en-CA", { timeZone: prefs.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date())
     : new Date().toISOString().slice(0, 10);
 
-  const range7 = nutritionByDayRange(me.id, dateOffset(6, today), today, prefs);
-  const range30 = nutritionByDayRange(me.id, dateOffset(29, today), today, prefs);
-  const todaySummary = nutritionSummary(me.id, today, prefs);
+  // Full year centered on today: ~6 months back, ~6 months forward.
+  // The heatmap shows a rolling 365-day window, not a calendar year.
+  const startDateStr = dateOffset(182, today);
+  const endDateStr = dateAdd(182, today);
+
+  const heatmapDays = nutritionByDayRange(me.id, startDateStr, today, prefs);
   const tdeeKcal = estimateTdee(prefs);
   const nutrientDescriptions = Object.fromEntries(nutrientMeta.entries()) as Record<
     string,
     { slug: string; name: string; description: string | null }
   >;
+
+  const mealsWithData: MealWithData[] = meals.map((m) => ({
+    id: m.id,
+    description: m.description,
+    eaten_at: m.eaten_at,
+    notes: m.notes,
+    items: m.items.map((it) => ({
+      ingredient_id: it.ingredient_id,
+      ingredient_name: it.ingredient_name,
+      grams: it.grams,
+      portion_text: it.portion_text,
+    })),
+    nutrition: mealNutrition(me.id, m.id, prefs),
+  }));
 
   return (
     <main className="site-main">
@@ -52,90 +61,23 @@ export default async function HistoryPage() {
       <section className="card">
         <h1>Consumption history</h1>
         <p className="muted">
-          {meals.length} meal
-          {meals.length === 1 ? "" : "s"} shown.
+          {meals.length} entr{meals.length === 1 ? "y" : "ies"} shown.
         </p>
       </section>
 
       <section className="card" style={{ marginTop: "1.25rem" }}>
-        <h2 style={{ marginBottom: 4 }}>Overview</h2>
         <HistoryCharts
-          today={{ date: todaySummary.date, mealCount: todaySummary.meal_count, nutrients: todaySummary.nutrients }}
-          range7={{ days: range7, label: "Past 7 days" }}
-          range30={{ days: range30, label: "Past 30 days" }}
+          heatmapDays={heatmapDays}
+          startDate={startDateStr}
+          endDate={endDateStr}
           nutrientDescriptions={nutrientDescriptions}
           weightKg={prefs.weight_kg}
           tdeeKcal={tdeeKcal}
+          timezone={prefs.timezone}
+          meals={mealsWithData}
+          nutrientMeta={nutrientMeta}
         />
       </section>
-
-      <h2 style={{ marginTop: "1.75rem", marginBottom: "0.5rem", fontSize: "1.1rem" }}>Meals</h2>
-
-      {meals.length === 0 ? (
-        <section className="card" style={{ marginTop: "1rem" }}>
-          <p className="muted">
-            No meals logged yet. Use the form on the{" "}
-            <Link href="/">home page</Link> to log one.
-          </p>
-        </section>
-      ) : (
-        meals.map((m) => {
-          const nutrition = mealNutrition(me.id, m.id, prefs);
-          return (
-            <section className="card" key={m.id} style={{ marginTop: "0.75rem", padding: "1.25rem" }}>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-                <div className="min-w-0 flex-1">
-                  <strong className="break-words" style={{ fontSize: "1rem" }}>{m.description}</strong>
-                  <span className="muted block" style={{ fontSize: "0.8rem", marginTop: 2 }}>
-                    {m.eaten_at}
-                  </span>
-                </div>
-                <div className="flex w-full flex-col items-start gap-2 sm:w-auto sm:items-end">
-                  <MealActions
-                    mealId={m.id}
-                    description={m.description}
-                    eatenAt={m.eaten_at}
-                    notes={m.notes}
-                  />
-                </div>
-              </div>
-
-              {m.notes && <p className="muted" style={{ marginTop: 4, fontSize: "0.85rem" }}>{m.notes}</p>}
-
-              {nutrition.length > 0 && (
-                <div style={{ marginTop: 10 }}>
-                  <NutritionBreakdown
-                    nutrients={nutrition}
-                    nutrientMeta={nutrientMeta}
-                    weightKg={prefs.weight_kg}
-                    tdeeKcal={tdeeKcal}
-                    compact
-                  />
-                </div>
-              )}
-
-              <details style={{ marginTop: 8 }}>
-                <summary className="muted" style={{ cursor: "pointer", fontSize: "0.85rem" }}>
-                  {m.items.length} ingredient{m.items.length === 1 ? "" : "s"}
-                </summary>
-                <ul style={{ marginTop: 6, paddingLeft: 20 }}>
-                  {m.items.map((it) => (
-                    <li key={it.id} style={{ fontSize: "0.85rem" }}>
-                      <Link href={`/ingredients/${it.ingredient_id}`}>
-                        {it.ingredient_name}
-                      </Link>{" "}
-                      — {Math.round(it.grams)}g
-                      {it.portion_text && (
-                        <span className="muted"> ({it.portion_text})</span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            </section>
-          );
-        })
-      )}
     </main>
   );
 }

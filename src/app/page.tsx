@@ -6,6 +6,7 @@ import { nutritionSummary, mealNutrition } from "@/lib/meals";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { todayInTimezone } from "@/lib/time";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
+import { RelativeTime } from "@/components/RelativeTime";
 import { Chat } from "./Chat";
 import { UndoLastMeal } from "./UndoLastMeal";
 
@@ -89,7 +90,7 @@ export default async function Home() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
                     <strong style={{ fontSize: "0.95rem" }}>{m.description}</strong>
                     <span className="muted" style={{ fontSize: "0.78rem", whiteSpace: "nowrap", flexShrink: 0 }}>
-                      {m.eaten_at.slice(11, 16)}
+                      <RelativeTime isoTime={m.eaten_at} timezone={prefs.timezone} />
                     </span>
                   </div>
                   {nutrition.length > 0 && (
