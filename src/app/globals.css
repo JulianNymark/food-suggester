@@ -303,6 +303,17 @@
 .nutrient-group-header:first-child {
   margin-top: 0;
 }
+/* Markdown rendered inside chat bubbles (agent replies). The bubble is
+   small, so element spacing is kept tight via a sibling-gap rule instead
+   of per-element margins — every top-level block gets a little breathing
+   room from the one above it, and the first child has no top margin. */
+.markdown > * + * {
+  margin-top: 0.4rem;
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+
 .link-btn {
   background: none;
   border: none;

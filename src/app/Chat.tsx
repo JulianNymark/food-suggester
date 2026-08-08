@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Markdown } from "@/components/Markdown";
 
 type TranscriptEntry = {
   tool: string;
@@ -128,7 +129,11 @@ export function Chat() {
               lineHeight: 1.5,
             }}
           >
-            <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
+            {m.role === "assistant" ? (
+              <Markdown>{m.content}</Markdown>
+            ) : (
+              <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
+            )}
             {m.transcript && m.transcript.length > 0 && (
               <details style={{ marginTop: 6, fontSize: "0.8rem", opacity: 0.85 }}>
                 <summary style={{ cursor: "pointer" }}>
