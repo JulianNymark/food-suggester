@@ -101,12 +101,15 @@ export function Chat() {
               <summary className="muted" style={{ cursor: "pointer", fontSize: "0.85rem" }}>
                 What can it do?
               </summary>
-              <div className="muted" style={{ fontSize: "0.85rem", marginTop: "0.5rem", lineHeight: 1.7 }}>
-                <p><strong>Log meals</strong> — describe what you ate in plain language; it breaks it into ingredients and looks up nutrition (USDA first, then the web).</p>
-                <p><strong>Suggest meals</strong> — checks your nutrient gaps and suggests meals using ingredients that cover what you&apos;re short on.</p>
-                <p><strong>Fix bad data</strong> — if a calorie count, nutrient, or ingredient match looks wrong, say so; it re-researches and corrects it.</p>
-                <p><strong>Set preferences</strong> — diet, allergies, dislikes, body weight, age, height, gender, activity level — these drive personalized calorie and nutrient targets.</p>
-                <p><strong>Ask about nutrition</strong> — &ldquo;what am I short on today?&rdquo;, &ldquo;how much protein do I need?&rdquo; — it looks up RDIs from authoritative sources.</p>
+              <div className="muted" style={{ fontSize: "0.85rem", marginTop: "0.5rem", lineHeight: 1.7, display: "grid", gridTemplateColumns: "minmax(110px, auto) 1fr", gap: "0.4rem 1rem" }}>
+                <strong>Log meals</strong>
+                <span>describe what you ate in plain language; it breaks it into ingredients and looks up nutrition (USDA first, then the web).</span>
+                <strong>Suggest meals</strong>
+                <span>checks your nutrient gaps and suggests meals using ingredients that cover what you&apos;re short on.</span>
+                <strong>Fix bad data</strong>
+                <span>if a calorie count, nutrient, or ingredient match looks wrong, say so; it re-researches and corrects it.</span>
+                <strong>Uses your preferences</strong>
+                <span>if you set diet, allergies, dislikes, body weight, age, height, gender, and activity level on the <a href="/preferences">preferences page</a>, it uses them to filter suggestions and personalize your calorie and nutrient targets.</span>
               </div>
             </details>
           </>
