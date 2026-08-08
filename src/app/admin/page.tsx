@@ -60,7 +60,7 @@ export default async function AdminPage() {
         <h2>Data scan</h2>
         <p className="muted">
           <Link href="/admin/scan">View duplicate / unit-mismatch findings</Link> — what the
-          agent&apos;s <code>scan_duplicate_nutrients</code> tool sees right now.
+          agent&apos;s <code>scan_data_quality</code> tool sees right now.
         </p>
       </section>
 

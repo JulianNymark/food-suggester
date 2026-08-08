@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 -- Known duplicate-nutrient mappings, registered by the agent when it spots
 -- two slugs that measure the SAME physical quantity (e.g. "energy_kj" is
 -- "energy" in kilojoules — we standardize on kcal, so energy_kj is a
--- duplicate of energy). scan_duplicate_nutrients uses this to flag
+-- duplicate of energy). scan_data_quality uses this to flag
 -- ingredients carrying more than one slug from the same group, so the agent
 -- can judge which value is correct (world knowledge + web search) and
 -- collapse them. One row per (source, target); target is the canonical slug
@@ -312,9 +312,9 @@ function migrate(db: Database.Database) {
   // insertUsdaNutrients) so the problem won't recur, but the existing bad
   // rows (a few `energy` values stored in kJ, plus a duplicate `energy_kj`
   // nutrient) are left for the agent to find and fix live via
-  // scan_duplicate_nutrients + convert_units + set_ingredient_nutrient —
+  // scan_data_quality + convert_units + set_ingredient_nutrient —
   // exercising the duplicate-handling tooling. See
-  // register_nutrient_overlap / scan_duplicate_nutrients.
+  // register_nutrient_overlap / scan_data_quality.
 
   seedNutrients(db);
 }

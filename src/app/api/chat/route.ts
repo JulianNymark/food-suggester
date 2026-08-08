@@ -37,6 +37,7 @@ export async function POST(req: Request) {
     const window = getWindow(me.id);
     const { reply, transcript, iterations } = await runAgentLoop({
       userId: me.id,
+      isAdmin: me.is_admin,
       userMessage: message,
       window,
       locale,

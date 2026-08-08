@@ -3,7 +3,7 @@ import Link from "next/link";
 import { getUser } from "@/lib/auth";
 import { BackLink } from "@/components/BackLink";
 import {
-  scanDuplicateNutrients,
+  scanDataQuality,
   listNutrientOverlaps,
   type DuplicateFinding,
 } from "@/lib/nutrients";
@@ -22,13 +22,14 @@ export default async function AdminScanPage() {
     );
   }
 
-  const findings = scanDuplicateNutrients();
+  const findings = scanDataQuality();
   const overlaps = listNutrientOverlaps();
   const conflicts = findings.filter((f) => f.kind === "overlap_conflict");
   const mismatches = findings.filter((f) => f.kind === "unit_mismatch");
   const dangling = findings.filter((f) => f.kind === "dangling_overlap_source");
   const unused = findings.filter((f) => f.kind === "unused_ingredient");
   const dupIngredients = findings.filter((f) => f.kind === "duplicate_ingredient");
+  const similarIngredients = findings.filter((f) => f.kind === "similar_ingredient");
 
   function FindingCard({ f }: { f: DuplicateFinding }) {
     return (
@@ -71,7 +72,9 @@ export default async function AdminScanPage() {
                       ? "var(--info-bg, #e0e7ff)"
                       : f.kind === "duplicate_ingredient"
                         ? "var(--warn-bg, #fef3c7)"
-                        : "var(--info-bg, #e0e7ff)",
+                        : f.kind === "similar_ingredient"
+                          ? "var(--info-bg, #e0e7ff)"
+                          : "var(--info-bg, #e0e7ff)",
             }}
           >
             {f.kind === "overlap_conflict"
@@ -82,7 +85,9 @@ export default async function AdminScanPage() {
                   ? "unused"
                   : f.kind === "duplicate_ingredient"
                     ? "near-duplicate"
-                    : "unit mismatch"}
+                    : f.kind === "similar_ingredient"
+                      ? `fuzzy ${f.similarity != null ? Math.round(f.similarity * 100) + "%" : ""}`
+                      : "unit mismatch"}
           </span>
         </div>
         {f.rows.length > 0 && (
@@ -162,7 +167,7 @@ export default async function AdminScanPage() {
       <section className="card">
         <h1>Data scan</h1>
         <p className="muted">
-          What <code>scan_duplicate_nutrients</code> sees right now — the same
+          What <code>scan_data_quality</code> sees right now — the same
           view the agent gets when it runs the tool. The agent judges each
           finding (world knowledge + web search) and fixes live; this page is a
           read-only mirror so you can see what&apos;s flagged.
@@ -209,10 +214,11 @@ export default async function AdminScanPage() {
           {mismatches.length} unit mismatch{mismatches.length === 1 ? "" : "es"} ·{" "}
           {dangling.length} dangling definition{dangling.length === 1 ? "" : "s"} ·{" "}
           {unused.length} unused ingredient{unused.length === 1 ? "" : "s"} ·{" "}
-          {dupIngredients.length} near-duplicate group{dupIngredients.length === 1 ? "" : "s"}
+          {dupIngredients.length} near-duplicate group{dupIngredients.length === 1 ? "" : "s"} ·{" "}
+          {similarIngredients.length} fuzzy similar{similarIngredients.length === 1 ? "" : "s"}
         </p>
         {findings.length === 0 ? (
-          <p className="muted" style={{ marginTop: 8 }}>Nothing flagged — all nutrient rows match their canonical unit, no registered overlaps collide, no unused or near-duplicate ingredients.</p>
+          <p className="muted" style={{ marginTop: 8 }}>Nothing flagged — all nutrient rows match their canonical unit, no registered overlaps collide, no unused, near-duplicate, or fuzzy-similar ingredients.</p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
             {findings.map((f, i) => <FindingCard key={`${f.ingredient_id ?? "none"}-${f.kind}-${i}`} f={f} />)}

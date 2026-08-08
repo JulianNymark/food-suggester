@@ -19,7 +19,7 @@ export type NutrientMeta = {
 // dropped at insert (see insertUsdaNutrients) so a kJ value never creates a
 // duplicate `energy_kj` nutrient nor clobbers the kcal `energy` slot. The
 // known energy_kj→energy overlap is seeded in nutrient_overlaps so
-// scan_duplicate_nutrients can flag any future recurrence.
+// scan_data_quality can flag any future recurrence.
 const USDA_TO_SLUG: Record<string, NutrientMeta> = {
   "1008": { slug: "energy", name: "Energy", unit: "kcal", category: "macro", description: "Calories — fuel for your body." },
   "1004": { slug: "fat", name: "Total fat", unit: "g", category: "macro", description: "All fats combined (saturated, unsaturated, trans)." },
@@ -154,6 +154,7 @@ export function fallbackNutrientMeta(
 import { getDb } from "@/lib/db";
 import { webSearch, webFetch } from "@/lib/websearch";
 import { extractNutrientRdi, extractBatchRdis } from "@/lib/extract";
+import { ratio as fuzzRatio, partial_ratio as fuzzPartialRatio, token_set_ratio as fuzzTokenSetRatio } from "fuzzball";
 
 export type NutrientRow = {
   slug: string;
@@ -416,7 +417,8 @@ export type DuplicateFinding = {
     | "unit_mismatch"
     | "dangling_overlap_source"
     | "unused_ingredient"
-    | "duplicate_ingredient";
+    | "duplicate_ingredient"
+    | "similar_ingredient";
   ingredient_id: number | null;
   ingredient_name: string | null;
   rows: {
@@ -430,9 +432,11 @@ export type DuplicateFinding = {
   // For grouped unit_mismatch findings: every ingredient affected by the
   // same (slug, unit, canonical_unit) issue. Empty for non-grouped findings.
   affected?: AffectedIngredient[];
-  // For duplicate_ingredient findings: the group of ingredients that
-  // normalize to the same name (candidates for merging).
+  // For duplicate_ingredient + similar_ingredient findings: the group of
+  // ingredients that are candidates for merging.
   duplicates?: { ingredient_id: number; ingredient_name: string }[];
+  // For similar_ingredient findings: the fuzzy similarity score (0-1).
+  similarity?: number;
   hint: string;
 };
 
@@ -446,6 +450,30 @@ export function normalizeIngredientName(name: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "")
     .trim();
+}
+
+// Fuzzy similarity between two ingredient names (0-1). Takes the max of
+// three complementary fuzzball metrics on the normalized names:
+//   - ratio: Levenshtein-based, catches typos ("pate" vs "patee" → 0.91)
+//   - partial_ratio: best alignment of shorter within longer
+//     ("vegan pate" in "my favourite vegan pate" → 100)
+//   - token_set_ratio: set-based, catches word reordering + extra words
+//     ("chicken breast" vs "breast chicken" → 100)
+// Returns 1.0 for exact-normalization matches (handled by the caller via
+// duplicate_ingredient, not this function — but the score is correct anyway).
+export function ingredientSimilarity(nameA: string, nameB: string): number {
+  const a = normalizeIngredientName(nameA);
+  const b = normalizeIngredientName(nameB);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const opts = { full_process: false };
+  return (
+    Math.max(
+      fuzzRatio(a, b, opts),
+      fuzzPartialRatio(a, b, opts),
+      fuzzTokenSetRatio(a, b, opts),
+    ) / 100
+  );
 }
 
 // Targeted scan of a SINGLE ingredient — overlap conflicts + unit mismatches
@@ -514,7 +542,7 @@ export function scanIngredient(ingredientId: number): DuplicateFinding[] {
 
 // Scan every ingredient for suspicious duplicate/conflicting nutrient data.
 // Returns the findings for the agent to act on; does NOT mutate anything.
-export function scanDuplicateNutrients(): DuplicateFinding[] {
+export function scanDataQuality(): DuplicateFinding[] {
   const db = getDb();
   const overlaps = listNutrientOverlaps();
   const findings: DuplicateFinding[] = [];
@@ -713,6 +741,92 @@ export function scanDuplicateNutrients(): DuplicateFinding[] {
         group.map((g) => `${g.name} (#${g.id})`).join(", ") +
         `. These are likely the same ingredient with minor naming differences. Call merge_ingredients(source_id=<the one to remove>, target_id=<the one to keep>) to relink all meal_items + nutrient rows to the target and delete the source. Pick the target with the more complete nutrition data or the better-known name.`,
     });
+  }
+
+  // 6. Fuzzy similar ingredient names (tier 2): pairs that DON'T normalize
+  // to the exact same string but have a high fuzzy similarity (typos, extra
+  // words, word reordering). Uses fuzzball's max(ratio, partial_ratio,
+  // token_set_ratio) on the normalized names. Threshold 0.75 — the agent
+  // verifies before merging, so false positives are OK (they just cost one
+  // check). Clusters transitive pairs (A~B, B~C → one group) to keep the
+  // findings compact.
+  const SIMILAR_THRESHOLD = 0.75;
+  // Build a set of ingredient ids already flagged by exact normalization
+  // match (tier 5) so we don't double-report them as "similar".
+  const exactMatchIds = new Set<number>();
+  for (const arr of byNorm.values()) {
+    if (arr.length >= 2) for (const a of arr) exactMatchIds.add(a.id);
+  }
+  // Union-Find for clustering similar pairs.
+  const parent = new Map<number, number>();
+  const find = (x: number): number => {
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root)!;
+    let cur = x;
+    while (parent.get(cur) !== root) {
+      const next = parent.get(cur)!;
+      parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    if (!parent.has(a)) parent.set(a, a);
+    if (!parent.has(b)) parent.set(b, b);
+    parent.set(find(a), find(b));
+  };
+  let hasSimilarPairs = false;
+  // O(n²) pairwise — fine for ~50-500 ingredients. Skip pairs where BOTH
+  // are already in the same exact-match group (tier 5 already flagged them).
+  for (let i = 0; i < allIngredients.length; i++) {
+    for (let j = i + 1; j < allIngredients.length; j++) {
+      const a = allIngredients[i];
+      const b = allIngredients[j];
+      // Skip if both are in the same exact-match group.
+      if (exactMatchIds.has(a.id) && exactMatchIds.has(b.id)) {
+        if (normalizeIngredientName(a.name) === normalizeIngredientName(b.name)) continue;
+      }
+      const score = ingredientSimilarity(a.name, b.name);
+      if (score >= SIMILAR_THRESHOLD && score < 1) {
+        union(a.id, b.id);
+        hasSimilarPairs = true;
+      }
+    }
+  }
+  if (hasSimilarPairs) {
+    // Group by cluster root, emit one finding per cluster (size ≥ 2).
+    const clusters = new Map<number, { id: number; name: string }[]>();
+    for (const ing of allIngredients) {
+      if (!parent.has(ing.id)) continue;
+      const root = find(ing.id);
+      const arr = clusters.get(root) ?? [];
+      arr.push({ id: ing.id, name: ing.name });
+      clusters.set(root, arr);
+    }
+    for (const group of clusters.values()) {
+      if (group.length < 2) continue;
+      // Compute pairwise scores within the cluster for the hint.
+      const pairs: string[] = [];
+      for (let i = 0; i < group.length; i++) {
+        for (let j = i + 1; j < group.length; j++) {
+          const score = ingredientSimilarity(group[i].name, group[j].name);
+          pairs.push(`${group[i].name} ↔ ${group[j].name} (${(score * 100).toFixed(0)}%)`);
+        }
+      }
+      const primary = group[0];
+      findings.push({
+        kind: "similar_ingredient",
+        ingredient_id: primary.id,
+        ingredient_name: primary.name,
+        rows: [],
+        duplicates: group.map((g) => ({ ingredient_id: g.id, ingredient_name: g.name })),
+        similarity: pairs.length > 0 ? Math.max(...group.flatMap((g, i) => group.slice(i + 1).map((h) => ingredientSimilarity(g.name, h.name)))) : 0,
+        hint:
+          `Possible duplicate — these ingredients have similar names (fuzzy similarity ≥ ${SIMILAR_THRESHOLD * 100}%): ` +
+          pairs.join(", ") +
+          `. They may be the same ingredient with typos, extra words, or reordering. VERIFY before merging — check that they actually refer to the same food (e.g. "chicken breast" vs "chicken broth" are different despite similar names). If they are the same, call merge_ingredients(source_id=<the one to remove>, target_id=<the one to keep>).`,
+      });
+    }
   }
 
   return findings;

@@ -598,14 +598,39 @@ export async function reviewIngredient(
   };
 }
 
+// Check whether an ingredient is referenced by meals belonging to users
+// OTHER than the requester. If so, mutating it (delete, merge-away, overwrite
+// nutrient values) affects their data too — require admin. This is the
+// "affects others" guard: you can reorganize/delete shared data that only you
+// use; if your change would affect someone else's meals, it needs admin.
+export function guardSharedMutation(ingredientId: number, userId: number, isAdmin: boolean): void {
+  if (isAdmin) return;
+  const db = getDb();
+  const { c } = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM meal_items mi
+       JOIN meals m ON m.id = mi.meal_id
+       WHERE mi.ingredient_id = ? AND m.user_id != ?`,
+    )
+    .get(ingredientId, userId) as { c: number };
+  if (c > 0)
+    throw new LookupError(
+      "requires_admin",
+      `ingredient #${ingredientId} is used by ${c} meal item(s) belonging to other users. Modifying it affects their data — ask an admin to do this.`,
+    );
+}
+
 // Merge one ingredient into another: relinks all meal_items from source to
 // target, merges nutrient rows (target's value wins where both exist), then
 // deletes the source ingredient (its ingredient_nutrients cascade via ON
 // DELETE CASCADE). Used to collapse near-duplicate ingredients found by the
 // scanner (e.g. "Café" and "cafe" that normalize to the same key).
+// If the source ingredient is used by OTHER users' meals, requires admin.
 export function mergeIngredients(
   sourceId: number,
   targetId: number,
+  userId: number,
+  isAdmin: boolean,
 ): { ok: boolean; merged: number; into: number; meal_items_relabeled: number } {
   if (sourceId === targetId)
     throw new LookupError("bad_request", "source_id and target_id must differ");
@@ -614,12 +639,10 @@ export function mergeIngredients(
   if (!src) throw new LookupError("not_found", `ingredient #${sourceId} not found`);
   const tgt = db.prepare(`SELECT id FROM ingredients WHERE id = ?`).get(targetId);
   if (!tgt) throw new LookupError("not_found", `ingredient #${targetId} not found`);
+  guardSharedMutation(sourceId, userId, isAdmin);
 
   const tx = db.transaction(() => {
-    // Relink meal_items from source to target. If a meal already references
-    // both (unlikely but possible), the duplicate row is removed by ignoring
-    // the conflict on (meal_id, ingredient_id) — but there's no unique
-    // constraint on that pair, so just update all rows directly.
+    // Relink meal_items from source to target.
     const mealInfo = db
       .prepare(`UPDATE meal_items SET ingredient_id = ? WHERE ingredient_id = ?`)
       .run(targetId, sourceId);
@@ -647,10 +670,18 @@ export function mergeIngredients(
 // Delete an ingredient that's never used in any meal. Fails if meal_items
 // still reference it (ON DELETE RESTRICT on the FK). Used to clean up
 // unused ingredients flagged by the scanner.
-export function deleteIngredient(ingredientId: number): { ok: boolean; deleted: number } {
+// If other users' meals reference it, requires admin (though in practice
+// the in-use guard below fires first — this is a belt-and-suspenders check
+// for the case where the caller bypassed the usage check).
+export function deleteIngredient(
+  ingredientId: number,
+  userId: number,
+  isAdmin: boolean,
+): { ok: boolean; deleted: number } {
   const db = getDb();
   const ing = db.prepare(`SELECT id FROM ingredients WHERE id = ?`).get(ingredientId);
   if (!ing) throw new LookupError("not_found", `ingredient #${ingredientId} not found`);
+  guardSharedMutation(ingredientId, userId, isAdmin);
   const usage = db
     .prepare(`SELECT COUNT(*) AS c FROM meal_items WHERE ingredient_id = ?`)
     .get(ingredientId) as { c: number };

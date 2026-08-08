@@ -97,7 +97,7 @@ async function ensureIngredient(name: string, userId?: number | null): Promise<n
   } catch (e) {
     if (e instanceof LookupError) {
       // USDA miss — store a stub so the meal still records. Source marks it
-      // as unresolved; the agent can refresh it via update_ingredient_nutrition.
+      // as unresolved; the agent can refresh it via refresh_ingredient.
       const db = getDb();
       const info = db
         .prepare(

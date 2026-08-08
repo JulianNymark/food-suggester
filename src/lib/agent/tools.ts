@@ -23,6 +23,7 @@ import {
   reviewIngredient,
   mergeIngredients,
   deleteIngredient,
+  guardSharedMutation,
   LookupError,
 } from "@/lib/ingredients";
 import { searchFoodCandidates } from "@/lib/usda";
@@ -33,7 +34,7 @@ import {
   convertEnergy,
   listNutrientOverlaps,
   registerNutrientOverlap,
-  scanDuplicateNutrients,
+  scanDataQuality,
   scanIngredient,
 } from "@/lib/nutrients";
 import { getPreferences, type Gender } from "@/lib/preferences";
@@ -43,7 +44,7 @@ import { todayInTimezone, isValidTimezone } from "@/lib/time";
 // /api/* routes use — "what you see == what the agent sees"). Errors come back
 // in the §1.7 shape so the agent can self-correct.
 
-export type ToolCtx = { userId: number; locale?: { country?: string; region?: string; city?: string } | null };
+export type ToolCtx = { userId: number; isAdmin: boolean; locale?: { country?: string; region?: string; city?: string } | null };
 
 export type ToolDef = {
   schema: OpenAI.Chat.ChatCompletionFunctionTool;
@@ -387,7 +388,7 @@ const get_ingredient = asTool(
 
 const set_ingredient_nutrient = asTool(
   "set_ingredient_nutrient",
-  "Set or override a SINGLE nutrient value for an ingredient, from YOUR judgment — not from USDA. Use when USDA lacks a field you can derive: the canonical case is `added_sugars` on a raw commodity sugar (white sugar, corn syrup, honey, maple syrup, agave nectar). USDA only reports total `sugars` for these — `added_sugars` is a packaged-food concept, so a raw sugar ingredient ends up with no added_sugars row even though it's literally 100% added sugar. After looking up such an ingredient, if it has `sugars` but no `added_sugars`, set added_sugars = its sugars value (refined sugar IS added sugar). Do NOT do this for whole fruit or dairy — their sugars are intrinsic, not added. The value is tagged source='agent' so its non-USDA origin is auditable.",
+  "Set or override a SINGLE nutrient value for an ingredient, from YOUR judgment — not from USDA. Use when USDA lacks a field you can derive: the canonical case is `added_sugars` on a raw commodity sugar (white sugar, corn syrup, honey, maple syrup, agave nectar). USDA only reports total `sugars` for these — `added_sugars` is a packaged-food concept, so a raw sugar ingredient ends up with no added_sugars row even though it's literally 100% added sugar. After looking up such an ingredient, if it has `sugars` but no `added_sugars`, set added_sugars = its sugars value (refined sugar IS added sugar). Do NOT do this for whole fruit or dairy — their sugars are intrinsic, not added. The value is tagged source='agent' so its non-USDA origin is auditable. OVERWRITING an existing value on an ingredient used by other users requires admin — adding a new nutrient to a shared ingredient is fine (it's an improvement).",
   {
     type: "object",
     properties: {
@@ -399,7 +400,7 @@ const set_ingredient_nutrient = asTool(
     required: ["ingredient_id", "nutrient_slug", "amount_per_100g", "unit"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
     const id = num(args.ingredient_id);
     const slug = str(args.nutrient_slug);
     const amount = num(args.amount_per_100g);
@@ -407,6 +408,13 @@ const set_ingredient_nutrient = asTool(
     if (!id || !slug || amount == null || !unit)
       return errShape("bad_request", "ingredient_id, nutrient_slug, amount_per_100g, unit all required");
     try {
+      // Guard: overwriting an EXISTING value on a shared ingredient requires
+      // admin. Adding a new nutrient (no existing row) is fine for anyone —
+      // it's an improvement, not destruction.
+      const existing = getDb()
+        .prepare(`SELECT 1 FROM ingredient_nutrients WHERE ingredient_id = ? AND nutrient_slug = ?`)
+        .get(id, slug);
+      if (existing) guardSharedMutation(id, ctx.userId, ctx.isAdmin);
       const result = setIngredientNutrient(id, slug, amount, unit);
       const dataQuality = scanIngredient(id);
       return dataQuality.length > 0
@@ -419,9 +427,9 @@ const set_ingredient_nutrient = asTool(
   },
 );
 
-const update_ingredient_nutrition = asTool(
-  "update_ingredient_nutrition",
-  "Re-fetch + overwrite an ingredient's nutrition from USDA. Clears old nutrient rows first so stale/duplicate slugs are removed. Use when the user suspects stored data is wrong, stale, or has duplicate nutrient entries.",
+const refresh_ingredient = asTool(
+  "refresh_ingredient",
+  "Re-fetch + overwrite an ingredient's nutrition from USDA. Clears old nutrient rows first so stale/duplicate slugs are removed. Use when the user suspects stored data is wrong, stale, or has duplicate nutrient entries. Clears agent corrections too — if the ingredient is used by other users, requires admin.",
   {
     type: "object",
     properties: { ingredient_id: { type: "integer" } },
@@ -432,6 +440,7 @@ const update_ingredient_nutrition = asTool(
     const id = num(args.ingredient_id);
     if (!id) return errShape("bad_request", "ingredient_id required");
     try {
+      guardSharedMutation(id, ctx.userId, ctx.isAdmin);
       const ingredient = await refreshIngredientNutrition(id, ctx.userId);
       const dataQuality = scanIngredient(id);
       return dataQuality.length > 0
@@ -471,7 +480,7 @@ const review_ingredient = asTool(
 
 const set_ingredient_nutrients = asTool(
   "set_ingredient_nutrients",
-  "Batch version of set_ingredient_nutrient — set/override SEVERAL nutrient values for an ingredient in one call, from YOUR judgment (not USDA). Use after review_ingredient to fill multiple missing/wrong fields at once (e.g. add water + caffeine + correct added_sugars on a beverage). Each value is tagged source='agent' so its non-USDA origin is auditable. Same rules as set_ingredient_nutrient: only set values you can justify from the review's web/USDA findings or from first principles (a beverage is mostly water; a raw sugar's added_sugars = its sugars).",
+  "Batch version of set_ingredient_nutrient — set/override SEVERAL nutrient values for an ingredient in one call, from YOUR judgment (not USDA). Use after review_ingredient to fill multiple missing/wrong fields at once (e.g. add water + caffeine + correct added_sugars on a beverage). Each value is tagged source='agent' so its non-USDA origin is auditable. Same rules as set_ingredient_nutrient: only set values you can justify from the review's web/USDA findings or from first principles (a beverage is mostly water; a raw sugar's added_sugars = its sugars). OVERWRITING existing values on an ingredient used by other users requires admin — adding new nutrients to a shared ingredient is fine.",
   {
     type: "object",
     properties: {
@@ -494,7 +503,7 @@ const set_ingredient_nutrients = asTool(
     required: ["ingredient_id", "nutrients"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
     const id = num(args.ingredient_id);
     if (!id) return errShape("bad_request", "ingredient_id required");
     const list = Array.isArray(args.nutrients) ? args.nutrients : [];
@@ -508,6 +517,11 @@ const set_ingredient_nutrients = asTool(
     }
     if (cleaned.length === 0) return errShape("bad_request", "no valid nutrient entries");
     try {
+      // Guard: if ANY nutrient in the batch is an overwrite (existing value)
+      // on a shared ingredient, require admin for the whole call.
+      if (cleaned.some((c) => getDb().prepare(`SELECT 1 FROM ingredient_nutrients WHERE ingredient_id = ? AND nutrient_slug = ?`).get(id, c.nutrient_slug))) {
+        guardSharedMutation(id, ctx.userId, ctx.isAdmin);
+      }
       const result = setIngredientNutrientsBatch(id, cleaned);
       const dataQuality = scanIngredient(id);
       return dataQuality.length > 0
@@ -754,7 +768,7 @@ const bootstrap_nutrient_rdis = asTool(
 
 const update_nutrient = asTool(
   "update_nutrient",
-  "Update a nutrient's metadata (display name, category, description), or set an RDI value the USER explicitly told you to use. Do NOT use this to write in an RDI number you found yourself via search_web/web_fetch — call lookup_nutrient_rdi/reevaluate_nutrient_rdi for that instead, they enforce correct extraction. All fields optional except slug — only provided fields are updated.",
+  "Update a nutrient's metadata (display name, category, description), or set an RDI value the USER explicitly told you to use. Do NOT use this to write in an RDI number you found yourself via search_web/web_fetch — call lookup_nutrient_rdi/reevaluate_nutrient_rdi for that instead, they enforce correct extraction. All fields optional except slug — only provided fields are updated. This modifies GLOBAL nutrient definitions affecting all users — requires admin.",
   {
     type: "object",
     properties: {
@@ -775,7 +789,9 @@ const update_nutrient = asTool(
     required: ["slug"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
+    if (!ctx.isAdmin)
+      return errShape("requires_admin", "Modifying global nutrient definitions affects all users' data. Ask an admin to do this.");
     const slug = str(args.slug);
     if (!slug) return errShape("bad_request", "slug required");
     const db = getDb();
@@ -819,7 +835,7 @@ const update_nutrient = asTool(
 
 const merge_nutrients = asTool(
   "merge_nutrients",
-  "Merge one nutrient into another: moves all ingredient_nutrients rows from the source slug to the target slug (keeping the target's value where both exist), copies RDI data if the target is missing it, then deletes the source nutrient row. Use to eliminate duplicate nutrient entries (e.g. merge 'vitamin_b_6' into 'vitamin_b6').",
+  "Merge one nutrient into another: moves all ingredient_nutrients rows from the source slug to the target slug (keeping the target's value where both exist), copies RDI data if the target is missing it, then deletes the source nutrient row. Use to eliminate duplicate nutrient entries (e.g. merge 'vitamin_b_6' into 'vitamin_b6'). This modifies GLOBAL nutrient definitions affecting all users — requires admin.",
   {
     type: "object",
     properties: {
@@ -829,7 +845,9 @@ const merge_nutrients = asTool(
     required: ["source_slug", "target_slug"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
+    if (!ctx.isAdmin)
+      return errShape("requires_admin", "Merging nutrient definitions affects all users' data. Ask an admin to do this.");
     const source = str(args.source_slug);
     const target = str(args.target_slug);
     if (!source || !target) return errShape("bad_request", "source_slug and target_slug required");
@@ -892,7 +910,7 @@ const convert_units = asTool(
 
 const register_nutrient_overlap = asTool(
   "register_nutrient_overlap",
-  "Record that two nutrient slugs measure the SAME physical quantity, so scan_duplicate_nutrients can flag ingredients carrying both. Use when you spot a duplicate the scanner should watch for going forward (e.g. 'energy_kj' is 'energy' in kilojoules). target_slug is the canonical slug we keep; source_slug is the duplicate we collapse away. Idempotent — re-registering updates the note. Also call this proactively after list_nutrients if you notice two nutrients with near-identical names (e.g. 'Vitamin A' and 'Vitamin A (IU)') that are really the same measure, so the scanner catches them everywhere.",
+  "Record that two nutrient slugs measure the SAME physical quantity, so scan_data_quality can flag ingredients carrying both. Use when you spot a duplicate the scanner should watch for going forward (e.g. 'energy_kj' is 'energy' in kilojoules). target_slug is the canonical slug we keep; source_slug is the duplicate we collapse away. Idempotent — re-registering updates the note. Also call this proactively after list_nutrients if you notice two nutrients with near-identical names (e.g. 'Vitamin A' and 'Vitamin A (IU)') that are really the same measure, so the scanner catches them everywhere.",
   {
     type: "object",
     properties: {
@@ -915,12 +933,12 @@ const register_nutrient_overlap = asTool(
   },
 );
 
-const scan_duplicate_nutrients = asTool(
-  "scan_duplicate_nutrients",
-  "Scan all ingredients for data-quality issues and return findings for you to judge. Reports five kinds of issues: (1) overlap_conflict — an ingredient has more than one slug from a registered nutrient_overlaps group (e.g. both 'energy' and 'energy_kj'); (2) unit_mismatch — an ingredient_nutrients row whose unit differs from the canonical unit for that slug; (3) dangling_overlap_source — a registered duplicate nutrient whose definition still exists with no ingredient using it; (4) unused_ingredient — an ingredient never referenced by any meal (dead data, safe to delete via delete_ingredient); (5) duplicate_ingredient — two or more ingredients whose names normalize to the same string (e.g. 'Café' and 'cafe'), candidates for merge_ingredients. Does NOT mutate anything — you decide what to fix. NOTE: lookup_ingredient, add_meal, set_ingredient_nutrient(s), and update_ingredient_nutrition already append a 'data_quality' field to their response with a targeted scan of the affected ingredient(s) — so you see overlap conflicts and unit mismatches at the moment they're introduced, without calling this tool. Call this full scan only for a broader audit (e.g. finding unused or near-duplicate ingredients, or checking for accumulated issues across all ingredients).",
+const scan_data_quality = asTool(
+  "scan_data_quality",
+  "Scan all ingredients for data-quality issues and return findings for you to judge. Reports six kinds of issues: (1) overlap_conflict — an ingredient has more than one slug from a registered nutrient_overlaps group (e.g. both 'energy' and 'energy_kj'); (2) unit_mismatch — an ingredient_nutrients row whose unit differs from the canonical unit for that slug; (3) dangling_overlap_source — a registered duplicate nutrient whose definition still exists with no ingredient using it; (4) unused_ingredient — an ingredient never referenced by any meal (dead data, safe to delete via delete_ingredient); (5) duplicate_ingredient — two or more ingredients whose names normalize to the exact same string (e.g. 'Café' and 'cafe'), candidates for merge_ingredients; (6) similar_ingredient — ingredients with high fuzzy name similarity (typos, extra words, reordering) but NOT an exact normalization match, e.g. 'vegan pate' vs 'vegan patee' or 'vegan pate' vs 'my favourite vegan pate'. These are POSSIBLE duplicates — verify they refer to the same food before merging, since fuzzy matching can false-positive (e.g. 'chicken breast' vs 'chicken broth'). Does NOT mutate anything — you decide what to fix. NOTE: lookup_ingredient, add_meal, set_ingredient_nutrient(s), and refresh_ingredient already append a 'data_quality' field to their response with a targeted scan of the affected ingredient(s) — so you see overlap conflicts and unit mismatches at the moment they're introduced, without calling this tool. Call this full scan only for a broader audit (e.g. finding unused, near-duplicate, or fuzzy-similar ingredients, or checking for accumulated issues across all ingredients).",
   { type: "object", properties: {}, additionalProperties: false },
   async () => {
-    const findings = scanDuplicateNutrients();
+    const findings = scanDataQuality();
     const overlaps = listNutrientOverlaps();
     return {
       overlaps_registered: overlaps,
@@ -932,7 +950,7 @@ const scan_duplicate_nutrients = asTool(
 
 const delete_ingredient_nutrient = asTool(
   "delete_ingredient_nutrient",
-  "Delete a single nutrient value from an ingredient (e.g. remove a duplicate or incorrect entry). Use when a specific ingredient has a bad nutrient value that should be removed rather than refreshed.",
+  "Delete a single nutrient value from an ingredient (e.g. remove a duplicate or incorrect entry). Use when a specific ingredient has a bad nutrient value that should be removed rather than refreshed. Deleting a value from an ingredient used by other users requires admin.",
   {
     type: "object",
     properties: {
@@ -942,10 +960,16 @@ const delete_ingredient_nutrient = asTool(
     required: ["ingredient_id", "nutrient_slug"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
     const ingredientId = num(args.ingredient_id);
     const slug = str(args.nutrient_slug);
     if (!ingredientId || !slug) return errShape("bad_request", "ingredient_id and nutrient_slug required");
+    try {
+      guardSharedMutation(ingredientId, ctx.userId, ctx.isAdmin);
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message, e.retryHint);
+      throw e;
+    }
     const db = getDb();
     const info = db
       .prepare(`DELETE FROM ingredient_nutrients WHERE ingredient_id = ? AND nutrient_slug = ?`)
@@ -957,7 +981,7 @@ const delete_ingredient_nutrient = asTool(
 
 const merge_ingredients = asTool(
   "merge_ingredients",
-  "Merge one ingredient into another: relinks all meal_items from the source to the target, merges nutrient rows (target's values win where both exist), then deletes the source ingredient. Use to collapse near-duplicate ingredients the scanner flags (e.g. 'Café' and 'cafe' that normalize to the same name). Pick the target as the one with more complete nutrition data or the better-known name. The source is deleted entirely.",
+  "Merge one ingredient into another: relinks all meal_items from the source to the target, merges nutrient rows (target's values win where both exist), then deletes the source ingredient. Use to collapse near-duplicate ingredients the scanner flags (e.g. 'Café' and 'cafe' that normalize to the same name). Pick the target as the one with more complete nutrition data or the better-known name. The source is deleted entirely. If the source ingredient is used by OTHER users' meals, requires admin — a non-admin will get a requires_admin error.",
   {
     type: "object",
     properties: {
@@ -967,12 +991,12 @@ const merge_ingredients = asTool(
     required: ["source_id", "target_id"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
     const sourceId = num(args.source_id);
     const targetId = num(args.target_id);
     if (!sourceId || !targetId) return errShape("bad_request", "source_id and target_id required");
     try {
-      return mergeIngredients(sourceId, targetId);
+      return mergeIngredients(sourceId, targetId, ctx.userId, ctx.isAdmin);
     } catch (e) {
       if (e instanceof LookupError) return errShape(e.code, e.message, e.retryHint);
       throw e;
@@ -982,7 +1006,7 @@ const merge_ingredients = asTool(
 
 const delete_ingredient = asTool(
   "delete_ingredient",
-  "Delete an ingredient that is never used in any meal. Fails if meal_items still reference it — use merge_ingredients to relink them first. Use to clean up unused ingredients the scanner flags as dead data.",
+  "Delete an ingredient that is never used in any meal. Fails if meal_items still reference it — use merge_ingredients to relink them first. Use to clean up unused ingredients the scanner flags as dead data. If other users' meals reference it, requires admin.",
   {
     type: "object",
     properties: {
@@ -991,11 +1015,11 @@ const delete_ingredient = asTool(
     required: ["ingredient_id"],
     additionalProperties: false,
   },
-  async (args) => {
+  async (args, ctx) => {
     const id = num(args.ingredient_id);
     if (!id) return errShape("bad_request", "ingredient_id required");
     try {
-      return deleteIngredient(id);
+      return deleteIngredient(id, ctx.userId, ctx.isAdmin);
     } catch (e) {
       if (e instanceof LookupError) return errShape(e.code, e.message, e.retryHint);
       throw e;
@@ -1107,7 +1131,7 @@ const ALL_TOOLS: ToolDef[] = [
   get_ingredient,
   set_ingredient_nutrient,
   set_ingredient_nutrients,
-  update_ingredient_nutrition,
+  refresh_ingredient,
   review_ingredient,
   mark_ingredient_verified,
   list_nutrients,
@@ -1121,7 +1145,7 @@ const ALL_TOOLS: ToolDef[] = [
   delete_ingredient,
   convert_units,
   register_nutrient_overlap,
-  scan_duplicate_nutrients,
+  scan_data_quality,
   search_web,
   web_fetch,
   suggest_meals,
