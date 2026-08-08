@@ -411,7 +411,12 @@ export type AffectedIngredient = {
 };
 
 export type DuplicateFinding = {
-  kind: "overlap_conflict" | "unit_mismatch" | "dangling_overlap_source";
+  kind:
+    | "overlap_conflict"
+    | "unit_mismatch"
+    | "dangling_overlap_source"
+    | "unused_ingredient"
+    | "duplicate_ingredient";
   ingredient_id: number | null;
   ingredient_name: string | null;
   rows: {
@@ -425,18 +430,89 @@ export type DuplicateFinding = {
   // For grouped unit_mismatch findings: every ingredient affected by the
   // same (slug, unit, canonical_unit) issue. Empty for non-grouped findings.
   affected?: AffectedIngredient[];
+  // For duplicate_ingredient findings: the group of ingredients that
+  // normalize to the same name (candidates for merging).
+  duplicates?: { ingredient_id: number; ingredient_name: string }[];
   hint: string;
 };
 
-// Scan every ingredient for two kinds of suspicious nutrient data:
-//  1. overlap_conflict — the ingredient carries more than one slug from a
-//     registered nutrient_overlaps group (e.g. both `energy` and `energy_kj`
-//     = the same quantity in two units). The agent judges which value is
-//     correct (world knowledge + web search) and collapses them.
-//  2. unit_mismatch — an ingredient_nutrients row whose unit differs from the
-//     canonical unit for that slug in the nutrients table (e.g. `energy`
-//     stored in kJ when the canonical unit is kcal). Often a stale insert
-//     where a different-unit variant clobbered the canonical slot.
+// Normalize an ingredient name for near-duplicate detection: lowercase,
+// strip diacritics (å→a, é→e), drop non-alphanumerics. "Café au lait" →
+// "cafeaulait", "råkost" → "rakost", "Snickers Bar" → "snickersbar".
+export function normalizeIngredientName(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "")
+    .trim();
+}
+
+// Targeted scan of a SINGLE ingredient — overlap conflicts + unit mismatches
+// only. Used by mutation tools (lookup_ingredient, add_meal, etc.) to append
+// a compact data_quality field to their response, so the agent sees issues
+// at the exact moment they're introduced — no extra LLM iteration needed.
+export function scanIngredient(ingredientId: number): DuplicateFinding[] {
+  const db = getDb();
+  const overlaps = listNutrientOverlaps();
+  const findings: DuplicateFinding[] = [];
+
+  const ing = db
+    .prepare(`SELECT id, name FROM ingredients WHERE id = ?`)
+    .get(ingredientId) as { id: number; name: string } | undefined;
+  if (!ing) return findings;
+
+  const groups = new Map<string, string[]>();
+  for (const o of overlaps) {
+    const arr = groups.get(o.target_slug) ?? [];
+    arr.push(o.source_slug);
+    groups.set(o.target_slug, arr);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT in_n.nutrient_slug, n.name AS nutrient_name, in_n.amount_per_100g,
+              in_n.unit, n.unit AS canonical_unit, in_n.source
+       FROM ingredient_nutrients in_n
+       LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
+       WHERE in_n.ingredient_id = ?
+       ORDER BY in_n.nutrient_slug`,
+    )
+    .all(ingredientId) as DuplicateFinding["rows"];
+
+  const bySlug = new Map(rows.map((r) => [r.nutrient_slug, r]));
+
+  // Overlap conflicts
+  for (const [target, sources] of groups) {
+    const present = [target, ...sources].filter((s) => bySlug.has(s));
+    if (present.length > 1) {
+      findings.push({
+        kind: "overlap_conflict",
+        ingredient_id: ing.id,
+        ingredient_name: ing.name,
+        rows: present.map((s) => bySlug.get(s)!),
+        hint: `Multiple slugs measure the same quantity as "${target}". Judge which value is correct (cross-check with a quick web search: "how many calories in ${ing.name}"), convert units with convert_units if needed, keep the correct one (set_ingredient_nutrient), and collapse the duplicate via merge_nutrients.`,
+      });
+    }
+  }
+
+  // Unit mismatches (per-ingredient, not grouped)
+  for (const r of rows) {
+    if (r.canonical_unit && r.unit && r.unit !== r.canonical_unit) {
+      findings.push({
+        kind: "unit_mismatch",
+        ingredient_id: ing.id,
+        ingredient_name: ing.name,
+        rows: [r],
+        hint: `"${r.nutrient_slug}" is stored in ${r.unit} but the canonical unit is ${r.canonical_unit}. If the VALUE is right but the UNIT label is wrong, fix via set_ingredient_nutrient with the correct unit. If the VALUE is in the wrong unit, convert with convert_units first, verify against a web search, then set_ingredient_nutrient.`,
+      });
+    }
+  }
+
+  return findings;
+}
+
+// Scan every ingredient for suspicious duplicate/conflicting nutrient data.
 // Returns the findings for the agent to act on; does NOT mutate anything.
 export function scanDuplicateNutrients(): DuplicateFinding[] {
   const db = getDb();
@@ -585,6 +661,58 @@ export function scanDuplicateNutrients(): DuplicateFinding[] {
         hint: `"${d.slug}" is a registered duplicate of "${target}" but its nutrient definition still exists with no ingredient using it. Call merge_nutrients(source_slug="${d.slug}", target_slug="${target}") to delete the definition and clean it up — do NOT just leave it, it pollutes the nutrient lists.`,
       });
     }
+  }
+
+  // 4. Unused ingredients: no meal_items reference them. Dead data — the
+  // agent pre-stored them via lookup_ingredient but they never ended up in
+  // a meal. The agent can delete them via delete_ingredient (or ignore if it
+  // expects to use them soon).
+  const unused = db
+    .prepare(
+      `SELECT i.id, i.name FROM ingredients i
+       WHERE NOT EXISTS (SELECT 1 FROM meal_items mi WHERE mi.ingredient_id = i.id)
+       ORDER BY i.name`,
+    )
+    .all() as { id: number; name: string }[];
+  for (const u of unused) {
+    findings.push({
+      kind: "unused_ingredient",
+      ingredient_id: u.id,
+      ingredient_name: u.name,
+      rows: [],
+      hint: `"${u.name}" (#${u.id}) is never used in any meal. If it's not something you expect to log soon, delete it via delete_ingredient to keep the ingredient list clean. It may have been pre-stored by a lookup that never made it into a meal.`,
+    });
+  }
+
+  // 5. Near-duplicate ingredient names: normalize (lowercase, strip
+  // diacritics, drop non-alphanumerics) and group ingredients that collide.
+  // "Café" and "cafe" normalize to the same key → candidates for merging
+  // (relink meal_items to one, delete the other).
+  const allIngredients = db
+    .prepare(`SELECT id, name FROM ingredients ORDER BY name`)
+    .all() as { id: number; name: string }[];
+  const byNorm = new Map<string, { id: number; name: string }[]>();
+  for (const ing of allIngredients) {
+    const key = normalizeIngredientName(ing.name);
+    if (!key) continue;
+    const arr = byNorm.get(key) ?? [];
+    arr.push(ing);
+    byNorm.set(key, arr);
+  }
+  for (const [normKey, group] of byNorm) {
+    if (group.length < 2) continue;
+    const primary = group[0];
+    findings.push({
+      kind: "duplicate_ingredient",
+      ingredient_id: primary.id,
+      ingredient_name: primary.name,
+      rows: [],
+      duplicates: group.map((g) => ({ ingredient_id: g.id, ingredient_name: g.name })),
+      hint:
+        `${group.length} ingredients normalize to "${normKey}" (lowercase, accents stripped): ` +
+        group.map((g) => `${g.name} (#${g.id})`).join(", ") +
+        `. These are likely the same ingredient with minor naming differences. Call merge_ingredients(source_id=<the one to remove>, target_id=<the one to keep>) to relink all meal_items + nutrient rows to the target and delete the source. Pick the target with the more complete nutrition data or the better-known name.`,
+    });
   }
 
   return findings;

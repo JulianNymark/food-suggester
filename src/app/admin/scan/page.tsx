@@ -27,6 +27,8 @@ export default async function AdminScanPage() {
   const conflicts = findings.filter((f) => f.kind === "overlap_conflict");
   const mismatches = findings.filter((f) => f.kind === "unit_mismatch");
   const dangling = findings.filter((f) => f.kind === "dangling_overlap_source");
+  const unused = findings.filter((f) => f.kind === "unused_ingredient");
+  const dupIngredients = findings.filter((f) => f.kind === "duplicate_ingredient");
 
   function FindingCard({ f }: { f: DuplicateFinding }) {
     return (
@@ -65,12 +67,25 @@ export default async function AdminScanPage() {
                   ? "var(--warn-bg, #fef3c7)"
                   : f.kind === "dangling_overlap_source"
                     ? "var(--info-bg, #e0e7ff)"
-                    : "var(--info-bg, #e0e7ff)",
+                    : f.kind === "unused_ingredient"
+                      ? "var(--info-bg, #e0e7ff)"
+                      : f.kind === "duplicate_ingredient"
+                        ? "var(--warn-bg, #fef3c7)"
+                        : "var(--info-bg, #e0e7ff)",
             }}
           >
-            {f.kind === "overlap_conflict" ? "duplicate" : f.kind === "dangling_overlap_source" ? "dangling" : "unit mismatch"}
+            {f.kind === "overlap_conflict"
+              ? "duplicate"
+              : f.kind === "dangling_overlap_source"
+                ? "dangling"
+                : f.kind === "unused_ingredient"
+                  ? "unused"
+                  : f.kind === "duplicate_ingredient"
+                    ? "near-duplicate"
+                    : "unit mismatch"}
           </span>
         </div>
+        {f.rows.length > 0 && (
         <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", marginTop: 8 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", minWidth: 520 }}>
             <thead>
@@ -103,6 +118,7 @@ export default async function AdminScanPage() {
             </tbody>
           </table>
         </div>
+        )}
         {f.affected && f.affected.length > 1 && (
           <div style={{ marginTop: 8 }}>
             <p className="muted" style={{ fontSize: "0.8rem", marginBottom: 4 }}>
@@ -114,6 +130,22 @@ export default async function AdminScanPage() {
                   <Link href={`/ingredients/${a.ingredient_id}`}>{a.ingredient_name}</Link>
                   {" "}
                   <span className="muted">#{a.ingredient_id} · {a.amount_per_100g} {a.unit}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {f.duplicates && f.duplicates.length > 1 && (
+          <div style={{ marginTop: 8 }}>
+            <p className="muted" style={{ fontSize: "0.8rem", marginBottom: 4 }}>
+              Near-duplicate group ({f.duplicates.length}):
+            </p>
+            <ul style={{ margin: 0, paddingLeft: 20, fontSize: "0.82rem" }}>
+              {f.duplicates.map((d) => (
+                <li key={d.ingredient_id}>
+                  <Link href={`/ingredients/${d.ingredient_id}`}>{d.ingredient_name}</Link>
+                  {" "}
+                  <span className="muted">#{d.ingredient_id}</span>
                 </li>
               ))}
             </ul>
@@ -175,10 +207,12 @@ export default async function AdminScanPage() {
         <p className="muted" style={{ fontSize: "0.85rem" }}>
           {conflicts.length} overlap conflict{conflicts.length === 1 ? "" : "s"} ·{" "}
           {mismatches.length} unit mismatch{mismatches.length === 1 ? "" : "es"} ·{" "}
-          {dangling.length} dangling definition{dangling.length === 1 ? "" : "s"}
+          {dangling.length} dangling definition{dangling.length === 1 ? "" : "s"} ·{" "}
+          {unused.length} unused ingredient{unused.length === 1 ? "" : "s"} ·{" "}
+          {dupIngredients.length} near-duplicate group{dupIngredients.length === 1 ? "" : "s"}
         </p>
         {findings.length === 0 ? (
-          <p className="muted" style={{ marginTop: 8 }}>Nothing flagged — all nutrient rows match their canonical unit and no registered overlaps collide.</p>
+          <p className="muted" style={{ marginTop: 8 }}>Nothing flagged — all nutrient rows match their canonical unit, no registered overlaps collide, no unused or near-duplicate ingredients.</p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
             {findings.map((f, i) => <FindingCard key={`${f.ingredient_id ?? "none"}-${f.kind}-${i}`} f={f} />)}

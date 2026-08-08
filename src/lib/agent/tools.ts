@@ -21,6 +21,8 @@ import {
   setIngredientNutrientsBatch,
   markIngredientVerified,
   reviewIngredient,
+  mergeIngredients,
+  deleteIngredient,
   LookupError,
 } from "@/lib/ingredients";
 import { searchFoodCandidates } from "@/lib/usda";
@@ -32,6 +34,7 @@ import {
   listNutrientOverlaps,
   registerNutrientOverlap,
   scanDuplicateNutrients,
+  scanIngredient,
 } from "@/lib/nutrients";
 import { getPreferences, type Gender } from "@/lib/preferences";
 import { todayInTimezone, isValidTimezone } from "@/lib/time";
@@ -179,7 +182,19 @@ const add_meal = asTool(
         eaten_at: iso(args.eaten_at),
         notes: str(args.notes) || undefined,
       });
-      return { meal };
+      const dataQuality = meal.items
+        .flatMap((item) => scanIngredient(item.ingredient_id))
+        // Deduplicate by (kind, ingredient_id) — a meal can reference the
+        // same ingredient multiple times (unlikely but possible).
+        .filter(
+          (f, i, arr) =>
+            arr.findIndex(
+              (o) => o.kind === f.kind && o.ingredient_id === f.ingredient_id,
+            ) === i,
+        );
+      return dataQuality.length > 0
+        ? { meal, data_quality: dataQuality }
+        : { meal };
     } catch (e) {
       if (e instanceof MealError)
         return errShape(e.code, e.message, e.retryHint);
@@ -270,7 +285,10 @@ const lookup_ingredient = asTool(
       const ingredient = fdcId
         ? await storeIngredientByFdcId(name, fdcId, ctx.userId)
         : await lookupIngredient(name, ctx.userId);
-      return { ingredient };
+      const dataQuality = scanIngredient(ingredient.id);
+      return dataQuality.length > 0
+        ? { ingredient, data_quality: dataQuality }
+        : { ingredient };
     } catch (e) {
       if (e instanceof LookupError)
         return errShape(
@@ -389,7 +407,11 @@ const set_ingredient_nutrient = asTool(
     if (!id || !slug || amount == null || !unit)
       return errShape("bad_request", "ingredient_id, nutrient_slug, amount_per_100g, unit all required");
     try {
-      return setIngredientNutrient(id, slug, amount, unit);
+      const result = setIngredientNutrient(id, slug, amount, unit);
+      const dataQuality = scanIngredient(id);
+      return dataQuality.length > 0
+        ? { ...result, data_quality: dataQuality }
+        : result;
     } catch (e) {
       if (e instanceof LookupError) return errShape(e.code, e.message);
       throw e;
@@ -411,7 +433,10 @@ const update_ingredient_nutrition = asTool(
     if (!id) return errShape("bad_request", "ingredient_id required");
     try {
       const ingredient = await refreshIngredientNutrition(id, ctx.userId);
-      return { ingredient };
+      const dataQuality = scanIngredient(id);
+      return dataQuality.length > 0
+        ? { ingredient, data_quality: dataQuality }
+        : { ingredient };
     } catch (e) {
       if (e instanceof LookupError)
         return errShape(e.code, e.message, e.retryHint);
@@ -483,7 +508,11 @@ const set_ingredient_nutrients = asTool(
     }
     if (cleaned.length === 0) return errShape("bad_request", "no valid nutrient entries");
     try {
-      return setIngredientNutrientsBatch(id, cleaned);
+      const result = setIngredientNutrientsBatch(id, cleaned);
+      const dataQuality = scanIngredient(id);
+      return dataQuality.length > 0
+        ? { ...result, data_quality: dataQuality }
+        : result;
     } catch (e) {
       if (e instanceof LookupError) return errShape(e.code, e.message);
       throw e;
@@ -888,7 +917,7 @@ const register_nutrient_overlap = asTool(
 
 const scan_duplicate_nutrients = asTool(
   "scan_duplicate_nutrients",
-  "Scan all ingredients for suspicious duplicate/conflicting nutrient data and return findings for you to judge. Reports two kinds of issues: (1) overlap_conflict — an ingredient has more than one slug from a registered nutrient_overlaps group (e.g. both 'energy' and 'energy_kj' = the same quantity in two units); (2) unit_mismatch — an ingredient_nutrients row whose unit differs from the canonical unit for that slug (e.g. 'energy' stored in kJ when it should be kcal). Does NOT mutate anything — you decide what's correct. For each finding: cross-check the value with your own knowledge + a quick web search ('how many calories in <ingredient>'), convert units with convert_units if needed, keep the correct value (set_ingredient_nutrient), delete the duplicate (delete_ingredient_nutrient), and register any newly-recognized overlap (register_nutrient_overlap) so the scanner catches it everywhere. Run this proactively when you suspect data quality issues, or after importing several ingredients.",
+  "Scan all ingredients for data-quality issues and return findings for you to judge. Reports five kinds of issues: (1) overlap_conflict — an ingredient has more than one slug from a registered nutrient_overlaps group (e.g. both 'energy' and 'energy_kj'); (2) unit_mismatch — an ingredient_nutrients row whose unit differs from the canonical unit for that slug; (3) dangling_overlap_source — a registered duplicate nutrient whose definition still exists with no ingredient using it; (4) unused_ingredient — an ingredient never referenced by any meal (dead data, safe to delete via delete_ingredient); (5) duplicate_ingredient — two or more ingredients whose names normalize to the same string (e.g. 'Café' and 'cafe'), candidates for merge_ingredients. Does NOT mutate anything — you decide what to fix. NOTE: lookup_ingredient, add_meal, set_ingredient_nutrient(s), and update_ingredient_nutrition already append a 'data_quality' field to their response with a targeted scan of the affected ingredient(s) — so you see overlap conflicts and unit mismatches at the moment they're introduced, without calling this tool. Call this full scan only for a broader audit (e.g. finding unused or near-duplicate ingredients, or checking for accumulated issues across all ingredients).",
   { type: "object", properties: {}, additionalProperties: false },
   async () => {
     const findings = scanDuplicateNutrients();
@@ -923,6 +952,54 @@ const delete_ingredient_nutrient = asTool(
       .run(ingredientId, slug);
     if (info.changes === 0) return errShape("not_found", "no such ingredient_nutrient row");
     return { ok: true };
+  },
+);
+
+const merge_ingredients = asTool(
+  "merge_ingredients",
+  "Merge one ingredient into another: relinks all meal_items from the source to the target, merges nutrient rows (target's values win where both exist), then deletes the source ingredient. Use to collapse near-duplicate ingredients the scanner flags (e.g. 'Café' and 'cafe' that normalize to the same name). Pick the target as the one with more complete nutrition data or the better-known name. The source is deleted entirely.",
+  {
+    type: "object",
+    properties: {
+      source_id: { type: "integer", description: "The ingredient to merge FROM (will be deleted)." },
+      target_id: { type: "integer", description: "The ingredient to merge INTO (will be kept)." },
+    },
+    required: ["source_id", "target_id"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const sourceId = num(args.source_id);
+    const targetId = num(args.target_id);
+    if (!sourceId || !targetId) return errShape("bad_request", "source_id and target_id required");
+    try {
+      return mergeIngredients(sourceId, targetId);
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message, e.retryHint);
+      throw e;
+    }
+  },
+);
+
+const delete_ingredient = asTool(
+  "delete_ingredient",
+  "Delete an ingredient that is never used in any meal. Fails if meal_items still reference it — use merge_ingredients to relink them first. Use to clean up unused ingredients the scanner flags as dead data.",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer", description: "The ingredient to delete." },
+    },
+    required: ["ingredient_id"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const id = num(args.ingredient_id);
+    if (!id) return errShape("bad_request", "ingredient_id required");
+    try {
+      return deleteIngredient(id);
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message, e.retryHint);
+      throw e;
+    }
   },
 );
 
@@ -1040,6 +1117,8 @@ const ALL_TOOLS: ToolDef[] = [
   update_nutrient,
   merge_nutrients,
   delete_ingredient_nutrient,
+  merge_ingredients,
+  delete_ingredient,
   convert_units,
   register_nutrient_overlap,
   scan_duplicate_nutrients,

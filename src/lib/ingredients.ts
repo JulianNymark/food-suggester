@@ -598,6 +598,72 @@ export async function reviewIngredient(
   };
 }
 
+// Merge one ingredient into another: relinks all meal_items from source to
+// target, merges nutrient rows (target's value wins where both exist), then
+// deletes the source ingredient (its ingredient_nutrients cascade via ON
+// DELETE CASCADE). Used to collapse near-duplicate ingredients found by the
+// scanner (e.g. "Café" and "cafe" that normalize to the same key).
+export function mergeIngredients(
+  sourceId: number,
+  targetId: number,
+): { ok: boolean; merged: number; into: number; meal_items_relabeled: number } {
+  if (sourceId === targetId)
+    throw new LookupError("bad_request", "source_id and target_id must differ");
+  const db = getDb();
+  const src = db.prepare(`SELECT id FROM ingredients WHERE id = ?`).get(sourceId);
+  if (!src) throw new LookupError("not_found", `ingredient #${sourceId} not found`);
+  const tgt = db.prepare(`SELECT id FROM ingredients WHERE id = ?`).get(targetId);
+  if (!tgt) throw new LookupError("not_found", `ingredient #${targetId} not found`);
+
+  const tx = db.transaction(() => {
+    // Relink meal_items from source to target. If a meal already references
+    // both (unlikely but possible), the duplicate row is removed by ignoring
+    // the conflict on (meal_id, ingredient_id) — but there's no unique
+    // constraint on that pair, so just update all rows directly.
+    const mealInfo = db
+      .prepare(`UPDATE meal_items SET ingredient_id = ? WHERE ingredient_id = ?`)
+      .run(targetId, sourceId);
+    const relabeled = mealInfo.changes;
+
+    // Merge nutrient rows: target's value wins where both exist (INSERT OR
+    // IGNORE won't overwrite the existing target row). Then the source's
+    // nutrient rows get deleted via ON DELETE CASCADE when the ingredient is
+    // deleted below.
+    db.prepare(
+      `INSERT OR IGNORE INTO ingredient_nutrients (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
+       SELECT ?, nutrient_slug, amount_per_100g, unit, source FROM ingredient_nutrients WHERE ingredient_id = ?`,
+    ).run(targetId, sourceId);
+
+    // Delete the source ingredient. ingredient_nutrients cascade via ON
+    // DELETE CASCADE; meal_items were already relinked above.
+    db.prepare(`DELETE FROM ingredients WHERE id = ?`).run(sourceId);
+
+    return relabeled;
+  });
+  const relabeled = tx();
+  return { ok: true, merged: sourceId, into: targetId, meal_items_relabeled: relabeled };
+}
+
+// Delete an ingredient that's never used in any meal. Fails if meal_items
+// still reference it (ON DELETE RESTRICT on the FK). Used to clean up
+// unused ingredients flagged by the scanner.
+export function deleteIngredient(ingredientId: number): { ok: boolean; deleted: number } {
+  const db = getDb();
+  const ing = db.prepare(`SELECT id FROM ingredients WHERE id = ?`).get(ingredientId);
+  if (!ing) throw new LookupError("not_found", `ingredient #${ingredientId} not found`);
+  const usage = db
+    .prepare(`SELECT COUNT(*) AS c FROM meal_items WHERE ingredient_id = ?`)
+    .get(ingredientId) as { c: number };
+  if (usage.c > 0)
+    throw new LookupError(
+      "in_use",
+      `ingredient is used in ${usage.c} meal item(s) — call merge_ingredients to relink them first, or delete the meals`,
+      "merge_ingredients",
+    );
+  db.prepare(`DELETE FROM ingredients WHERE id = ?`).run(ingredientId);
+  return { ok: true, deleted: ingredientId };
+}
+
 export class LookupError extends Error {
   constructor(
     public code: string,
