@@ -43,6 +43,31 @@ test("dateInTimezone: handles timezone offset (UTC+2)", () => {
   assert.equal(result, "2026-01-16");
 });
 
+test("dateInTimezone: meal past midnight UTC lands on the correct local date", () => {
+  // The exact case from the bug report: 2026-08-08T22:56:24Z is past midnight
+  // (00:56) on Aug 9 in Europe/Oslo (CEST, UTC+2). The old substr(eaten_at,1,10)
+  // approach extracted the UTC date (Aug 8) and missed it from "today" (Aug 9).
+  const result = dateInTimezone(new Date("2026-08-08T22:56:24.959Z"), "Europe/Oslo");
+  assert.equal(result, "2026-08-09");
+});
+
+test("dateInTimezone: same UTC instant, different tz, different local date", () => {
+  // 2026-08-08T22:56:24Z = Aug 9 in Oslo (UTC+2) but still Aug 8 in New York (UTC-4)
+  assert.equal(dateInTimezone(new Date("2026-08-08T22:56:24Z"), "Europe/Oslo"), "2026-08-09");
+  assert.equal(dateInTimezone(new Date("2026-08-08T22:56:24Z"), "America/New_York"), "2026-08-08");
+});
+
+test("dateInTimezone: handles DST boundary (summer vs winter offset)", () => {
+  // Europe/Oslo is UTC+2 in summer (CEST), UTC+1 in winter (CET).
+  // Same UTC instant, different offset depending on season.
+  // 2026-07-14T22:30:00Z → 00:30 on Jul 15 in Oslo (CEST, +2)
+  assert.equal(dateInTimezone(new Date("2026-07-14T22:30:00Z"), "Europe/Oslo"), "2026-07-15");
+  // 2026-01-14T22:30:00Z → 23:30 on Jan 14 in Oslo (CET, +1) — still same day
+  assert.equal(dateInTimezone(new Date("2026-01-14T22:30:00Z"), "Europe/Oslo"), "2026-01-14");
+  // 2026-01-14T23:30:00Z → 00:30 on Jan 15 in Oslo (CET, +1) — next day
+  assert.equal(dateInTimezone(new Date("2026-01-14T23:30:00Z"), "Europe/Oslo"), "2026-01-15");
+});
+
 test("dateOffset: subtracts days correctly (no wrap)", () => {
   assert.equal(dateOffset(1, "2026-08-10"), "2026-08-09");
   assert.equal(dateOffset(7, "2026-08-10"), "2026-08-03");

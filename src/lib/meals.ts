@@ -6,8 +6,8 @@ import {
   LookupError,
 } from "@/lib/ingredients";
 import { log } from "@/lib/log";
-import { todayInTimezone, isoNow } from "@/lib/time";
-import { estimateTdee, type Gender, type UserPreferences } from "@/lib/preferences";
+import { todayInTimezone, isoNow, dateInTimezone } from "@/lib/time";
+import { getPreferences, estimateTdee, type Gender, type UserPreferences } from "@/lib/preferences";
 
 // ---- types ----
 
@@ -225,6 +225,8 @@ export async function addMeal(
   const db = getDb();
   const eatenAt = input.eaten_at || isoNow();
   const notes = input.notes ?? null;
+  const prefs = getPreferences(userId);
+  const localDate = dateInTimezone(new Date(eatenAt), prefs.timezone);
 
   // ensureIngredient is async (USDA fetch). Resolve all first, then the
   // transaction just inserts with the resolved ids.
@@ -246,10 +248,10 @@ export async function addMeal(
   const mealId = db.transaction(() => {
     const info = db
       .prepare(
-        `INSERT INTO meals (user_id, description, eaten_at, notes)
-         VALUES (?, ?, ?, ?)`,
+        `INSERT INTO meals (user_id, description, eaten_at, local_date, notes)
+         VALUES (?, ?, ?, ?, ?)`,
       )
-      .run(userId, description, eatenAt, notes) as {
+      .run(userId, description, eatenAt, localDate, notes) as {
       lastInsertRowid: number | bigint;
     };
     const id = Number(info.lastInsertRowid);
@@ -331,11 +333,13 @@ export function updateMeal(
   const description = patch.description?.trim() || existing.description;
   const eatenAt = patch.eaten_at || existing.eaten_at;
   const notes = patch.notes === undefined ? existing.notes : patch.notes;
+  const prefs = getPreferences(userId);
+  const localDate = dateInTimezone(new Date(eatenAt), prefs.timezone);
   db.prepare(
-    `UPDATE meals SET description = ?, eaten_at = ?, notes = ?,
+    `UPDATE meals SET description = ?, eaten_at = ?, local_date = ?, notes = ?,
                        updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
      WHERE id = ? AND user_id = ?`,
-  ).run(description, eatenAt, notes, mealId, userId);
+  ).run(description, eatenAt, localDate, notes, mealId, userId);
   return getMeal(userId, mealId)!;
 }
 
@@ -411,8 +415,8 @@ export function nutritionSummary(
   const db = getDb();
   const profile = { weightKg: prefs.weight_kg, gender: prefs.gender, tdeeKcal: estimateTdee(prefs) };
   // Sum amount_per_100g * grams/100 across all meal_items of meals eaten on
-  // `date` (prefix match on the YYYY-MM-DD part of eaten_at — the caller
-  // resolves `date` in the user's own timezone via todayInTimezone()).
+  // `date` (the local_date column — the calendar date in the user's own
+  // timezone, precomputed at insert time).
   const rows = db
     .prepare(
       `SELECT in_n.nutrient_slug AS slug,
@@ -425,7 +429,7 @@ export function nutritionSummary(
        JOIN meal_items mi ON mi.meal_id = m.id
        JOIN ingredient_nutrients in_n ON in_n.ingredient_id = mi.ingredient_id
        LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
-       WHERE m.user_id = ? AND substr(m.eaten_at, 1, 10) = ?
+       WHERE m.user_id = ? AND m.local_date = ?
        GROUP BY in_n.nutrient_slug
        ORDER BY n.category, n.name`,
     )
@@ -435,7 +439,7 @@ export function nutritionSummary(
     db
       .prepare(
         `SELECT COUNT(*) AS c FROM meals
-         WHERE user_id = ? AND substr(eaten_at, 1, 10) = ?`,
+         WHERE user_id = ? AND local_date = ?`,
       )
       .get(userId, date) as { c: number }
   ).c;
@@ -625,7 +629,7 @@ export function nutritionByDayRange(
   const profile = { weightKg: prefs.weight_kg, gender: prefs.gender, tdeeKcal: estimateTdee(prefs) };
   const rows = db
     .prepare(
-      `SELECT substr(m.eaten_at, 1, 10) AS date,
+      `SELECT m.local_date AS date,
               in_n.nutrient_slug AS slug,
               n.name AS name,
               n.unit AS unit,
@@ -636,17 +640,17 @@ export function nutritionByDayRange(
        JOIN meal_items mi ON mi.meal_id = m.id
        JOIN ingredient_nutrients in_n ON in_n.ingredient_id = mi.ingredient_id
        LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
-       WHERE m.user_id = ? AND substr(m.eaten_at, 1, 10) >= ? AND substr(m.eaten_at, 1, 10) <= ?
-       GROUP BY substr(m.eaten_at, 1, 10), in_n.nutrient_slug
+       WHERE m.user_id = ? AND m.local_date >= ? AND m.local_date <= ?
+       GROUP BY m.local_date, in_n.nutrient_slug
        ORDER BY date, n.category, n.name`,
     )
     .all(userId, fromDate, toDate) as (RdiRow & { date: string; name: string | null; unit: string; category: string | null; amount: number })[];
 
   const mealCounts = db
     .prepare(
-      `SELECT substr(eaten_at, 1, 10) AS date, COUNT(*) AS meals
+      `SELECT local_date AS date, COUNT(*) AS meals
        FROM meals
-       WHERE user_id = ? AND substr(eaten_at, 1, 10) >= ? AND substr(eaten_at, 1, 10) <= ?
+       WHERE user_id = ? AND local_date >= ? AND local_date <= ?
        GROUP BY date`,
     )
     .all(userId, fromDate, toDate) as { date: string; meals: number }[];

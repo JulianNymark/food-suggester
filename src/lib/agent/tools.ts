@@ -1033,7 +1033,7 @@ const suggest_meals = asTool(
   {
     type: "object",
     properties: {
-      date: { type: "string", description: "YYYY-MM-DD, default today (UTC)." },
+      date: { type: "string", description: "YYYY-MM-DD, default today in the user's timezone." },
     },
     additionalProperties: false,
   },

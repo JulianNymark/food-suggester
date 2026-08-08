@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NUTRIENT_SEED } from "@/lib/nutrientSeed";
+import { isValidTimezone, dateInTimezone } from "@/lib/time";
 
 const DATA_DIR = process.env.DATA_DIR ?? "./data";
 const DB_PATH = join(DATA_DIR, "food.db");
@@ -100,7 +101,8 @@ CREATE TABLE IF NOT EXISTS meals (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   description TEXT NOT NULL,
-  eaten_at    TEXT NOT NULL,                     -- ISO-8601 the user ate it
+  eaten_at    TEXT NOT NULL,                     -- ISO-8601 UTC instant the user ate it
+  local_date  TEXT NOT NULL DEFAULT '',          -- YYYY-MM-DD calendar date in the user's tz at eaten_at; precomputed so SQL can filter/group by local day without IANA tz support
   notes       TEXT,
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
@@ -155,6 +157,7 @@ CREATE TABLE IF NOT EXISTS nutrient_overlaps (
 
 -- indexes
 CREATE INDEX IF NOT EXISTS idx_meals_user_eaten ON meals (user_id, eaten_at);
+CREATE INDEX IF NOT EXISTS idx_meals_user_local_date ON meals (user_id, local_date);
 CREATE INDEX IF NOT EXISTS idx_meal_items_meal ON meal_items (meal_id);
 CREATE INDEX IF NOT EXISTS idx_ingredient_nutrients_ing ON ingredient_nutrients (ingredient_id);
 CREATE INDEX IF NOT EXISTS idx_ingredients_name ON ingredients (name);
@@ -269,6 +272,36 @@ function migrate(db: Database.Database) {
   }
   if (!prefHas.has("provider_tags")) {
     db.exec(`ALTER TABLE preferences ADD COLUMN provider_tags TEXT`);
+  }
+
+  // Backfill local_date on meals that predate the column. The calendar date
+  // is a historical fact about when the user ate the meal, computed from
+  // their current timezone preference — it does NOT change if the user later
+  // moves timezones. Idempotent: only touches rows still missing a date.
+  const mealCols = db
+    .prepare(`PRAGMA table_info(meals)`)
+    .all() as { name: string }[];
+  const mealHas = new Set(mealCols.map((c) => c.name));
+  if (!mealHas.has("local_date")) {
+    db.exec(`ALTER TABLE meals ADD COLUMN local_date TEXT NOT NULL DEFAULT ''`);
+  }
+  // Re-run every boot but the WHERE local_date = '' guard makes it a no-op
+  // once all rows are filled.
+  const staleMeals = db
+    .prepare(
+      `SELECT m.id, m.eaten_at, p.timezone
+       FROM meals m
+       LEFT JOIN preferences p ON p.user_id = m.user_id
+       WHERE m.local_date = ''`,
+    )
+    .all() as { id: number; eaten_at: string; timezone: string | null }[];
+  if (staleMeals.length > 0) {
+    const upd = db.prepare(`UPDATE meals SET local_date = ? WHERE id = ?`);
+    for (const row of staleMeals) {
+      const tzName = isValidTimezone(row.timezone) ? row.timezone! : "UTC";
+      const localDate = dateInTimezone(new Date(row.eaten_at), tzName);
+      upd.run(localDate, row.id);
+    }
   }
 
   // One-time fixup: a prior RDI extraction stored the per-kg coefficient

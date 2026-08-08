@@ -3,7 +3,7 @@ import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { listMeals, mealNutrition, nutritionByDayRange } from "@/lib/meals";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
-import { dateOffset, dateAdd } from "@/lib/time";
+import { dateOffset, dateAdd, todayInTimezone } from "@/lib/time";
 import { BackLink } from "@/components/BackLink";
 import { HistoryCharts, type MealWithData } from "./HistoryCharts";
 
@@ -25,9 +25,7 @@ export default async function HistoryPage() {
     ).map((n) => [n.slug, n]),
   );
 
-  const today = prefs.timezone_set
-    ? new Intl.DateTimeFormat("en-CA", { timeZone: prefs.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date())
-    : new Date().toISOString().slice(0, 10);
+  const today = todayInTimezone(prefs.timezone);
 
   // Full year centered on today: ~6 months back, ~6 months forward.
   // The heatmap shows a rolling 365-day window, not a calendar year.

@@ -34,7 +34,7 @@ export default async function Home() {
     db
       .prepare(
         `SELECT id, description, eaten_at FROM meals
-         WHERE user_id = ? AND substr(eaten_at, 1, 10) = ?
+         WHERE user_id = ? AND local_date = ?
          ORDER BY eaten_at DESC`,
       )
       .all(me.id, today) as { id: number; description: string; eaten_at: string }[]
