@@ -27,6 +27,47 @@ const MAX_ITERATIONS = 25;
 // here — they're cheap and the agent needs the full picture to act.
 const MAX_COMPLETION_TOKENS = 20000;
 
+// Deadline notices injected as the agent approaches MAX_ITERATIONS.
+// - Wraps up early (≤5 iterations left) to steer the agent toward delivering
+//   rather than spiraling into multi-step research it can't finish.
+// - At the last 2 iterations, explicitly permits giving up gracefully:
+//   summarize progress + recommend next steps, rather than emitting more
+//   tool calls that will be wasted (the loop exits after MAX_ITERATIONS).
+// - At the final iteration, forbids tool calls entirely — forces a text
+//   answer so the user gets something useful instead of the bail message.
+function deadlineNotice(remaining: number): string | null {
+  if (remaining === 0) {
+    return (
+      "⏰ DEADLINE — this is your FINAL iteration. " +
+      "Do NOT emit any tool calls. " +
+      "Produce your final text answer to the user now. " +
+      "If the task is incomplete, say so honestly: state what you accomplished, " +
+      "what remains, and what the user can do next " +
+      "(e.g. continue in a new query, or abandon a difficult line of investigation)."
+    );
+  }
+  if (remaining === 1) {
+    return (
+      "⏰ DEADLINE — 1 iteration left after this one. " +
+      "If you cannot complete the task in time, stop pursuing difficult sub-tasks now. " +
+      "On your next turn, produce a final answer that: " +
+      "(1) states what you accomplished so far, " +
+      "(2) what remains, and " +
+      "(3) recommends next steps for the user " +
+      "(e.g. continue in a new query, or abandon a difficult investigation). " +
+      "Do not start new open-ended research."
+    );
+  }
+  if (remaining <= 5) {
+    return (
+      `⏰ Note: ${remaining} iterations remaining. ` +
+      "Start wrapping up — prioritize delivering a useful answer over exhaustive research. " +
+      "Avoid starting new multi-step investigations."
+    );
+  }
+  return null;
+}
+
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
 export type TranscriptEntry = {
@@ -325,6 +366,14 @@ export async function runAgentLoop(opts: {
 
   for (let i = 1; i <= MAX_ITERATIONS; i++) {
     log.debug("agent.loop.iteration", { iter: i, msgs: messages.length });
+
+    const remaining = MAX_ITERATIONS - i;
+    const notice = deadlineNotice(remaining);
+    if (notice) {
+      messages.push({ role: "system", content: notice });
+      log.info("agent.loop.deadline_notice", { iter: i, remaining });
+    }
+
     const res = await llm.chat.completions.create({
       model: MODEL,
       messages,
