@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS nutrients (
   rdi_ceiling_hard_pct REAL,                     -- ceiling nutrients only: %RDI at which the progress bar is fully red. NULL = generic default (150) in code. Per-nutrient override — e.g. trans fat should redden fast (no safe level), cholesterol/approximated-sugar can be more lenient. One-time seed default, agent-adjustable via update_nutrient.
   rdi_ceiling_soft_pct REAL,                     -- ceiling nutrients only: %RDI at which the green→red gradient STARTS. NULL = generic default (100) — bar stays green up to 100% then reddens. Lower = redden sooner, for nutrients with no safe/needed intake where even a little should read as "watch this" (e.g. added sugars: 10, so the bar visibly warms from 10% on). Agent-adjustable via update_nutrient.
   storage_days    INTEGER,                       -- how long the body can sustain normal function without intake before deficiency symptoms begin (e.g. vitamin C ≈ 14 days, vitamin B12 ≈ 1000+ days). Drives rolling-average gap computation: macros = 1 (daily), short-storage micros = 7-14, long-storage = 30-90. NULL = unknown, treated as 1 (today only).
+  gap_suppressed  INTEGER NOT NULL DEFAULT 0,    -- 1 = never flag this nutrient as a gap/preliminary_gap/ceiling (still shows in nutrition summary with intake + %RDI). Use for nutrients where the data sources (USDA/Fineli) systematically don't report values for most foods (biotin, choline, chloride, chromium) — a "gap" would be a data artifact, not a real deficiency.
   notes           TEXT,
   created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -639,6 +640,28 @@ const MIGRATIONS: Migration[] = [
       console.log(`[db] migration 17: loading Fineli reference data (this may take a moment)...`);
       loadFineliData(db);
       db.prepare(`INSERT INTO fineli_data_version (version) VALUES (?)`).run(FINELI_DATA_VERSION);
+    },
+  },
+  {
+    version: 18,
+    description: "nutrients: add gap_suppressed column + suppress water + nutrients USDA/Fineli systematically don't report (biotin, choline, chloride, chromium)",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(nutrients)`).all() as { name: string }[];
+      if (!new Set(cols.map((c) => c.name)).has("gap_suppressed")) {
+        db.exec(`ALTER TABLE nutrients ADD COLUMN gap_suppressed INTEGER NOT NULL DEFAULT 0`);
+      }
+      // These nutrients never appear in gaps/preliminary_gaps/ceilings — a
+      // gap would be a data artifact, not a real deficiency. They still
+      // show in the nutrition summary with their intake + %RDI.
+      //   - water: the food log can't capture beverages — the main source.
+      //     Users self-regulate via thirst and/or track water separately
+      //     (bottle with markings). A future UI could surface it as its own
+      //     thing rather than a nutrient-row "gap".
+      //   - biotin: 5/58 ingredients have it (USDA doesn't report for most foods)
+      //   - choline: 4/58 (USDA reports inconsistently)
+      //   - chloride: 5/58 (USDA doesn't report; agent estimates from sodium)
+      //   - chromium: 7/58 (Fineli-only trace mineral; USDA doesn't carry it)
+      db.prepare(`UPDATE nutrients SET gap_suppressed = 1 WHERE slug IN ('water','biotin','choline','chloride','chromium')`).run();
     },
   },
 ];

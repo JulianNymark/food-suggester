@@ -31,6 +31,42 @@ const POLL_MS = 1500;
 // exchange for context + whatever's in flight, not a full transcript.
 const DISPLAY_LIMIT = 4;
 
+// Pick the most informative param per tool for the tool-call display.
+// Returns a backtick-quoted string (or empty if the tool has no useful param).
+const KEY_PARAM: Record<string, string> = {
+  breakdown_meal: "description",
+  add_meal: "description",
+  lookup_ingredient: "name",
+  search_usda_foods: "query",
+  search_fineli_foods: "query",
+  search_ingredients: "q",
+  search_web: "query",
+  web_fetch: "url",
+  lookup_nutrient_rdi: "slug_or_name",
+  reevaluate_nutrient_rdi: "slug_or_name",
+  update_nutrient: "slug",
+  update_meal: "meal_id",
+  delete_meal: "meal_id",
+  get_ingredient: "name",
+  set_ingredient_nutrient: "nutrient_slug",
+  refresh_ingredient: "ingredient_id",
+  review_ingredient: "ingredient_id",
+  mark_ingredient_verified: "ingredient_id",
+  merge_nutrients: "source_slug",
+  merge_ingredients: "source_id",
+  delete_ingredient: "ingredient_id",
+  convert_units: "value",
+  register_nutrient_overlap: "slug_a",
+};
+
+function summarizeArgs(tool: string, args: Record<string, unknown>): string {
+  const key = KEY_PARAM[tool];
+  if (!key) return "";
+  const val = args[key];
+  if (val == null) return "";
+  return `\`${String(val).slice(0, 60)}\``;
+}
+
 function summarizeResult(r: unknown): string {
   if (r == null || typeof r !== "object") return String(r);
   const obj = r as Record<string, unknown>;
@@ -41,11 +77,31 @@ function summarizeResult(r: unknown): string {
   if ("meal" in obj) {
     const m = obj.meal as { description?: string; items?: { ingredient_name: string; grams: number }[] };
     const items = (m.items ?? []).map((i) => `${i.ingredient_name} (${Math.round(i.grams)}g)`).join(", ");
-    return `meal "${m.description ?? ""}"${items ? ` — ${items}` : ""}`;
+    return `"${m.description ?? ""}"${items ? ` — ${items}` : ""}`;
   }
-  if ("meals" in obj) return `${(obj.meals as unknown[]).length} meals`;
-  if ("ingredients" in obj) return `${(obj.ingredients as unknown[]).length} ingredients`;
+  if ("meals" in obj) return `${(obj.meals as unknown[]).length} meals found`;
+  if ("ingredients" in obj) {
+    const list = obj.ingredients as unknown[];
+    if (list.length > 0) {
+      const names = list.slice(0, 3).map((i) => (i as { name?: string }).name ?? "?").join(", ");
+      return `${list.length} ingredients${list.length > 3 ? ` (${names}…)` : `: ${names}`}`;
+    }
+    return "0 ingredients";
+  }
   if ("ingredient" in obj) return (obj.ingredient as { name?: string }).name ?? "ingredient";
+  if ("candidates" in obj) return `${(obj.candidates as unknown[]).length} candidates found`;
+  if ("results" in obj) {
+    const list = obj.results as { title?: string }[];
+    if (list.length > 0) {
+      const top = list[0]?.title?.replace(/\s*[|\-–—].*$/, "").trim() ?? "";
+      return `${list.length} results, top: "${top.slice(0, 60)}"`;
+    }
+    return "no results";
+  }
+  if ("page" in obj) {
+    const p = obj.page as { title?: string };
+    return p.title ? `"${p.title.slice(0, 60)}"` : "page fetched";
+  }
   if ("summary" in obj) {
     const s = obj.summary as { nutrients: { name: string; pct: number | null }[] };
     return `${s.nutrients.length} nutrients`;
@@ -53,6 +109,10 @@ function summarizeResult(r: unknown): string {
   if ("gaps" in obj) {
     const g = obj.gaps as { name: string; pct: number }[];
     return g.length ? `${g.length} gaps: ${g.map((x) => x.name).join(", ")}` : "no gaps";
+  }
+  if ("suggestions" in obj) {
+    const s = obj.suggestions as unknown[];
+    return s.length ? `${s.length} meal suggestions` : "no suggestions";
   }
   if ("ok" in obj) return "ok";
   if ("total" in obj) return `${obj.total} nutrients (${obj.with_rdi ?? "?"} with RDI)`;
@@ -68,21 +128,51 @@ function summarizeResult(r: unknown): string {
     const web = rv.web_results?.length ?? 0;
     return `reviewed "${name}" — ${usda} USDA ${usda === 1 ? "query" : "queries"}, ${web} web results`;
   }
-  return JSON.stringify(r).slice(0, 120);
+  const preview = JSON.stringify(r).slice(0, 120);
+  return preview;
 }
 
 function TranscriptList({ entries }: { entries: TranscriptEntry[] }) {
   return (
-    <ul style={{ marginTop: 4, paddingLeft: 16, overflowWrap: "anywhere", minWidth: 0 }}>
-      {entries.map((t, j) => (
-        <li key={j} style={{ overflowWrap: "anywhere" }}>
-          <code>{t.tool}</code>
-          {" → "}
-          <span style={{ color: t.ok ? "inherit" : "var(--warning)", overflowWrap: "anywhere" }}>
-            {summarizeResult(t.result)}
-          </span>
-        </li>
-      ))}
+    <ul style={{ marginTop: 4, paddingLeft: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+      {entries.map((t, j) => {
+        const paramStr = summarizeArgs(t.tool, t.args);
+        return (
+          <li
+            key={j}
+            style={{
+              overflowWrap: "anywhere",
+              padding: "5px 8px",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+              background: "oklch(0.55 0.01 100 / 0.06)",
+              fontSize: "0.8rem",
+              lineHeight: 1.45,
+            }}
+          >
+            <span style={{ fontWeight: 600, fontFamily: "var(--font-mono, ui-monospace, monospace)" }}>
+              {t.tool}
+            </span>
+            {paramStr && (
+              <code
+                style={{
+                  marginLeft: 4,
+                  background: "oklch(0.55 0.01 100 / 0.14)",
+                  padding: "0.1em 0.4em",
+                  borderRadius: 4,
+                  fontSize: "0.85em",
+                }}
+              >
+                {paramStr.replace(/`/g, "")}
+              </code>
+            )}
+            <span style={{ color: "var(--muted)", margin: "0 4px" }}>{"->"}</span>
+            <span style={{ color: t.ok ? "var(--foreground)" : "var(--warning)" }}>
+              {summarizeResult(t.result)}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -316,6 +406,7 @@ export function Chat() {
           style={{ width: "100%", minHeight: "120px", resize: "vertical" }}
           disabled={hasPending}
           maxLength={8000}
+          autoFocus
         />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <span className="muted" style={{ fontSize: "0.8rem" }}>

@@ -52,6 +52,7 @@ export type NutrientTotal = {
   rdi_ceiling_hard_pct: number | null; // ceiling only: %RDI for a fully-red bar. null = generic default.
   rdi_ceiling_soft_pct: number | null; // ceiling only: %RDI at which the green→red gradient starts. null = generic default (100).
   storage_days: number | null; // body storage duration in days; drives rolling-average gap computation. null = unknown (treated as 1 = today only).
+  gap_suppressed: boolean; // true = never flag as gap (data sources don't report it for most foods — a gap would be a data artifact)
   pct: number | null; // null when RDI unknown
 };
 
@@ -500,7 +501,8 @@ const RDI_COLUMNS = `n.rdi_value AS rdi_value,
               n.rdi_kind AS rdi_kind,
               n.rdi_ceiling_hard_pct AS rdi_ceiling_hard_pct,
               n.rdi_ceiling_soft_pct AS rdi_ceiling_soft_pct,
-              n.storage_days AS storage_days`;
+              n.storage_days AS storage_days,
+              n.gap_suppressed AS gap_suppressed`;
 
 export type RdiRow = {
   slug: string;
@@ -514,6 +516,7 @@ export type RdiRow = {
   rdi_ceiling_hard_pct: number | null;
   rdi_ceiling_soft_pct: number | null;
   storage_days: number | null;
+  gap_suppressed: number | null;
 };
 
 // Macros whose DRI is expressed as a % of daily calories (AMDR) rather than
@@ -599,6 +602,7 @@ export function nutritionSummary(
       rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
       rdi_ceiling_soft_pct: r.rdi_ceiling_soft_pct ?? null,
       storage_days: r.storage_days ?? null,
+      gap_suppressed: !!r.gap_suppressed,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
@@ -646,6 +650,7 @@ function backfillMacros(
       rdi_ceiling_hard_pct: m.rdi_ceiling_hard_pct ?? null,
       rdi_ceiling_soft_pct: m.rdi_ceiling_soft_pct ?? null,
       storage_days: m.storage_days ?? null,
+      gap_suppressed: !!m.gap_suppressed,
       pct: rdi != null ? 0 : null,
     });
   }
@@ -787,16 +792,30 @@ export function nutritionGaps(
   const preliminaryGaps: NutrientGap[] = [];
   const ceilingsOver: NutrientGap[] = [];
 
-  // Minimum fraction of the storage window that must be observed before a
-  // micro gap is treated as a real signal rather than noise. Below this, the
-  // trend is based on too few days to draw deficiency conclusions — e.g. 3
-  // days of low iodine (storage_days=30) is not a deficiency concern when the
-  // thyroid stores 2-3 months of reserves. The nutrient still appears in
-  // preliminary_gaps so the agent can mention it softly.
+  // Two gates must pass before a micro gap is treated as a real signal
+  // rather than noise. A nutrient sits in preliminary_gaps (agent mentions
+  // it softly, doesn't prioritize it) until BOTH are satisfied:
+  //
+  // 1. MIN_TREND_CONFIDENCE — at least a quarter of the storage window
+  //    observed. 3 days of low iodine (storage_days=30) isn't a deficiency
+  //    when the thyroid stores 2-3 months of reserves.
+  // 2. MIN_TRACKING_DAYS — at least 5 absolute days of tracking history,
+  //    capped at the nutrient's storage_days (so a daily-need nutrient like
+  //    chloride or water isn't held back). Without this, short-storage
+  //    micros (potassium=7d, thiamin=7d, vit C=14d) promote after just 2-3
+  //    days via the fractional gate alone — too aggressive, since most
+  //    users don't have a real deficiency, they just haven't logged enough
+  //    days yet. 5 days gives a workweek of data before we start alarming.
   const MIN_TREND_CONFIDENCE = 0.25;
+  const MIN_TRACKING_DAYS = 5;
 
   for (const n of summary.nutrients) {
     if (n.rdi_value == null || n.rdi_value <= 0 || n.pct == null) continue;
+    // Suppressed nutrients (USDA/Fineli don't report them for most foods —
+    // a gap would be a data artifact) are never flagged. They still show in
+    // the nutrition summary with their intake + %RDI; they just never enter
+    // gaps/preliminary_gaps/ceilings.
+    if (n.gap_suppressed) continue;
     const storageDays = n.storage_days ?? 1;
     const trend = storageDays > 1
       ? (trendBySlug.get(n.slug) ?? { total: 0, days: storageDays, avg: 0 })
@@ -844,11 +863,14 @@ export function nutritionGaps(
       // gap criterion, not today's %. A single low day doesn't matter if the
       // rolling average is fine — the body has stores to cover it.
       //
-      // Confidence gate: if we've observed less than MIN_TREND_CONFIDENCE of
-      // the storage window, the trend is too noisy to alarm on. Park it in
-      // preliminary_gaps instead — the agent mentions it softly, and it
-      // promotes to a real gap once enough days accumulate.
-      if (trendConfidence >= MIN_TREND_CONFIDENCE) {
+      // Confidence gate + tracking-day floor: a micro gap only promotes to
+      // a real gap once we've seen enough of the storage window (≥25%) AND
+      // have at least 5 days of tracking history (capped at storage_days so
+      // daily-need micros like chloride aren't held back). Below either bar,
+      // park it in preliminary_gaps — the agent mentions it softly, and it
+      // promotes once enough days accumulate.
+      const minDaysRequired = Math.min(MIN_TRACKING_DAYS, storageDays);
+      if (trendConfidence >= MIN_TREND_CONFIDENCE && trend.days >= minDaysRequired) {
         microGaps.push(gap);
       } else {
         preliminaryGaps.push(gap);
@@ -916,6 +938,7 @@ export function mealNutrition(
       rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
       rdi_ceiling_soft_pct: r.rdi_ceiling_soft_pct ?? null,
       storage_days: r.storage_days ?? null,
+      gap_suppressed: !!r.gap_suppressed,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });

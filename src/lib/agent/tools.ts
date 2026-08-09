@@ -135,7 +135,7 @@ const get_nutrition_summary = asTool(
 
 const get_nutrition_gaps = asTool(
   "get_nutrition_gaps",
-  "Get the user's nutrient gaps for today (default today, in the user's own timezone). Returns: (1) gaps — all target macros FIRST (energy, protein, carbohydrate, fiber, fat — full status regardless of %, so you always see the macro picture), then under-threshold micros sorted by worst trend_pct. For micros, the gap criterion uses a ROLLING AVERAGE over the nutrient's body-storage window (storage_days), not just today's intake — a single low day doesn't matter if the rolling average is fine. Each gap includes today's % and trend % (rolling avg), plus storage_days, trend_days, and trend_confidence (0–1, = trend_days/storage_days) so you can judge reliability. Ceiling nutrients (sodium, added sugars, saturated fat, cholesterol, trans fat) are EXCLUDED from gaps — being under a ceiling is good, not a gap. (2) preliminary_gaps — under-threshold micros where we don't have enough tracking history yet (trend_confidence < 0.25, i.e. less than a quarter of the storage window observed). The low intake IS real, but it's too early to call a deficiency — the body has stores that last weeks-months. Mention these softly ('your recent X has been low, but we only have N days of data — keep tracking') and DON'T prioritize them for meal suggestions. They promote to `gaps` once enough days accumulate. (3) ceilings — ceiling nutrients over their soft threshold (over-consumption concerns to watch). (4) has_rdi — false if no RDI values populated yet. Call this before suggesting meals. MACROS ARE THE FOUNDATION: address macro gaps (energy, protein, carbs, fiber, fat) before micro gaps.",
+  "Get the user's nutrient gaps for today (default today, in the user's own timezone). Returns: (1) gaps — all target macros FIRST (energy, protein, carbohydrate, fiber, fat — full status regardless of %, so you always see the macro picture), then under-threshold micros sorted by worst trend_pct. For micros, the gap criterion uses a ROLLING AVERAGE over the nutrient's body-storage window (storage_days), not just today's intake — a single low day doesn't matter if the rolling average is fine. Each gap includes today's % and trend % (rolling avg), plus storage_days, trend_days, and trend_confidence (0–1, = trend_days/storage_days) so you can judge reliability. Ceiling nutrients (sodium, added sugars, saturated fat, cholesterol, trans fat) are EXCLUDED from gaps — being under a ceiling is good, not a gap. (2) preliminary_gaps — under-threshold micros that don't yet have enough tracking history to trust: either trend_confidence < 0.25 (less than a quarter of the storage window observed) OR fewer than 5 absolute days of data (capped at the nutrient's storage_days so daily-need micros aren't held back). The low intake IS real, but it's too early to call a deficiency — the body has stores that last weeks-months, and most users don't have a real deficiency this early, just not enough logged days yet. Mention these softly ('your recent X has been low, but we only have N days of data — keep tracking') and DON'T prioritize them for meal suggestions. They promote to `gaps` once both bars clear. (3) ceilings — ceiling nutrients over their soft threshold (over-consumption concerns to watch). (4) has_rdi — false if no RDI values populated yet. SUPPRESSED nutrients (water, biotin, choline, chloride, chromium — see below) never appear in gaps/preliminary_gaps/ceilings — a gap would be a data artifact, not a real deficiency. They still show in the nutrition summary with their intake + %RDI. Call this before suggesting meals. MACROS ARE THE FOUNDATION: address macro gaps (energy, protein, carbs, fiber, fat) before micro gaps.",
   {
     type: "object",
     properties: { date: { type: "string", description: "YYYY-MM-DD, default today in the user's timezone" } },
@@ -668,7 +668,7 @@ const list_nutrients = asTool(
     seedNutrients(db); // backfill any bare metadata-only row created mid-session by a USDA import
     const rows = db
       .prepare(
-        `SELECT slug, name, unit, category, rdi_value, rdi_source_name, storage_days
+        `SELECT slug, name, unit, category, rdi_value, rdi_source_name, storage_days, gap_suppressed
          FROM nutrients ORDER BY category, name`,
       )
       .all() as {
@@ -679,6 +679,7 @@ const list_nutrients = asTool(
       rdi_value: number | null;
       rdi_source_name: string | null;
       storage_days: number | null;
+      gap_suppressed: number | null;
     }[];
     return {
       total: rows.length,
@@ -900,6 +901,7 @@ const update_nutrient = asTool(
       rdi_ceiling_hard_pct: { type: "number", description: "Ceiling nutrients only: %RDI at which the progress bar is fully red (default 150 if unset). Lower = redden faster (e.g. trans fat: 110, no safe level). Higher = more lenient (e.g. cholesterol: 200, weaker evidence for strict harm)." },
       rdi_ceiling_soft_pct: { type: "number", description: "Ceiling nutrients only: %RDI at which the green→red gradient STARTS (default 100). Lower = redden sooner (e.g. added sugars: 10, no safe/needed intake so even a little should read as 'watch this')." },
       storage_days: { type: "integer", description: "How long the body can sustain normal function without intake before deficiency symptoms begin (e.g. vitamin C ≈ 14, vitamin B12 ≈ 90, iron ≈ 90, calcium ≈ 30, thiamin ≈ 7). Drives rolling-average gap computation: macros = 1 (daily), short-storage micros = 7-14, long-storage = 30-90. Set when you've verified the storage duration for a nutrient." },
+      gap_suppressed: { type: "boolean", description: "When true, the nutrient is NEVER flagged as a gap/preliminary_gap/ceiling — it still shows in the nutrition summary with its intake + %RDI, but a 'gap' would be a data artifact, not a real deficiency. Set to true for nutrients where USDA/Fineli systematically don't report values for most foods (biotin, choline, chloride, chromium) — most ingredients simply lack the value, so a 'gap' is noise." },
     },
     required: ["slug"],
     additionalProperties: false,
@@ -928,6 +930,7 @@ const update_nutrient = asTool(
       ["rdi_ceiling_hard_pct", typeof args.rdi_ceiling_hard_pct === "number" ? args.rdi_ceiling_hard_pct : undefined],
       ["rdi_ceiling_soft_pct", typeof args.rdi_ceiling_soft_pct === "number" ? args.rdi_ceiling_soft_pct : undefined],
       ["storage_days", typeof args.storage_days === "number" ? args.storage_days : undefined],
+      ["gap_suppressed", typeof args.gap_suppressed === "boolean" ? (args.gap_suppressed ? 1 : 0) : undefined],
     ];
     for (const [col, val] of fields) {
       if (val !== undefined) {
@@ -942,7 +945,7 @@ const update_nutrient = asTool(
       .prepare(
         `SELECT slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
                 rdi_pct_kcal_min, rdi_pct_kcal_max, rdi_kind, rdi_ceiling_hard_pct, rdi_ceiling_soft_pct, storage_days,
-                rdi_source_url, rdi_source_name
+                gap_suppressed, rdi_source_url, rdi_source_name
          FROM nutrients WHERE slug = ?`,
       )
       .get(slug);
@@ -1149,7 +1152,7 @@ const delete_ingredient = asTool(
 
 const suggest_meals = asTool(
   "suggest_meals",
-  "Suggest meals that cover the user's current nutrient gaps. Reads today's full gap list (all target macros first, then under-threshold micros using rolling-average over body-storage window; ceilings separated), finds stored ingredients whose nutrients overlap the deficits, searches the web for meal ideas using those ingredients, and returns 1-3 candidates with reasoning. Respects diet/allergies/dislikes. The result includes the full macro status, the full gaps list (with trend % for micros), ceiling concerns, and candidate ingredients — so you have the complete picture to reason from. Call get_nutrition_gaps first (or pass gaps yourself) — this tool also calls it if gaps are omitted. MACROS FIRST: prioritize ingredients that cover macro deficits (energy, protein, carbs, fiber, fat) before micro deficits. For micros, focus on persistent gaps (low trend_pct over storage window), not single-day dips.",
+  "Suggest meals that cover the user's current nutrient gaps. Reads today's full gap list (all target macros first, then under-threshold micros using rolling-average over body-storage window; ceilings separated), finds stored ingredients whose nutrients overlap the deficits, searches the web for meal ideas using those ingredients, and returns 1-3 candidates with reasoning. Respects diet/allergies/dislikes. The result includes the full macro status, the full gaps list (with trend % for micros), ceiling concerns, and candidate ingredients — so you have the complete picture to reason from. Call get_nutrition_gaps first (or pass gaps yourself) — this tool also calls it if gaps are omitted. MACROS FIRST: prioritize ingredients that cover macro deficits (energy, protein, carbs, fiber, fat) before micro deficits. For micros, focus on persistent gaps (low trend_pct over storage window), not single-day dips. Micro gaps in preliminary_gaps (insufficient tracking history — under 5 days or trend_confidence < 0.25) are NOT prioritized for suggestions — mention them softly instead.",
   {
     type: "object",
     properties: {
