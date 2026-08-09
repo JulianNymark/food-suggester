@@ -129,7 +129,7 @@ const get_nutrition_summary = asTool(
 
 const get_nutrition_gaps = asTool(
   "get_nutrition_gaps",
-  "Get nutrients the user is short on today (under 80% RDI), sorted by worst deficit. Call this before suggesting meals. Returns has_rdi=false if no RDI values are populated yet.",
+  "Get the user's nutrient gaps for today (default today, in the user's own timezone). Returns: (1) gaps — all target macros FIRST (energy, protein, carbohydrate, fiber, fat — full status regardless of %, so you always see the macro picture), then under-threshold micros sorted by worst %. Ceiling nutrients (sodium, added sugars, saturated fat, cholesterol, trans fat) are EXCLUDED from gaps — being under a ceiling is good, not a gap. (2) ceilings — ceiling nutrients over their soft threshold (over-consumption concerns to watch). (3) has_rdi — false if no RDI values populated yet. Call this before suggesting meals. MACROS ARE THE FOUNDATION: address macro gaps (energy, protein, carbs, fiber, fat) before micro gaps.",
   {
     type: "object",
     properties: { date: { type: "string", description: "YYYY-MM-DD, default today in the user's timezone" } },
@@ -1045,7 +1045,7 @@ const delete_ingredient = asTool(
 
 const suggest_meals = asTool(
   "suggest_meals",
-  "Suggest meals that cover the user's current nutrient gaps. Reads today's gaps, finds stored ingredients whose nutrients overlap the deficits, searches the web for meal ideas using those ingredients, and returns 1-3 candidates with reasoning. Respects diet/allergies/dislikes. Call get_nutrition_gaps first (or pass gaps yourself) — this tool also calls it if gaps are omitted.",
+  "Suggest meals that cover the user's current nutrient gaps. Reads today's full gap list (all target macros first, then under-threshold micros; ceilings separated), finds stored ingredients whose nutrients overlap the deficits, searches the web for meal ideas using those ingredients, and returns 1-3 candidates with reasoning. Respects diet/allergies/dislikes. The result includes the full macro status, the full gaps list, ceiling concerns, and candidate ingredients — so you have the complete picture to reason from. Call get_nutrition_gaps first (or pass gaps yourself) — this tool also calls it if gaps are omitted. MACROS FIRST: prioritize ingredients that cover macro deficits (energy, protein, carbs, fiber, fat) before micro deficits.",
   {
     type: "object",
     properties: {
@@ -1057,7 +1057,8 @@ const suggest_meals = asTool(
     const prefs = getPreferences(ctx.userId);
     const today = date(args.date) ?? todayInTimezone(prefs.timezone);
     const gapsResult = nutritionGaps(ctx.userId, today, prefs, 80);
-    if (gapsResult.gaps.length === 0) {
+
+    if (gapsResult.gaps.length === 0 && gapsResult.ceilings.length === 0) {
       return {
         suggestions: [],
         reason: gapsResult.has_rdi
@@ -1065,35 +1066,61 @@ const suggest_meals = asTool(
           : "No RDI values populated yet. Call lookup_nutrient_rdi for common nutrients first, then try again.",
       };
     }
-    const topGaps = gapsResult.gaps.slice(0, 5);
-    const gapSlugs = topGaps.map((g) => g.slug);
+
+    // Use ALL gap slugs (macros + micros) to find candidate ingredients —
+    // not just a top-5 slice. More gaps checked → more candidates found.
+    const gapSlugs = gapsResult.gaps.map((g) => g.slug);
+    const macroSlugs = gapsResult.gaps
+      .filter((g) => g.category === "macro")
+      .map((g) => g.slug);
 
     // Find stored ingredients whose nutrients overlap the deficit slugs.
+    // Keep the id so we can rank macro-covering candidates first.
     const db = getDb();
-    const placeholders = gapSlugs.map(() => "?").join(",");
-    const candidates = (
+    const allPlaceholders = gapSlugs.length > 0 ? gapSlugs.map(() => "?").join(",") : "''";
+    const candidatesRaw = (
       db
         .prepare(
           `SELECT DISTINCT i.id, i.name
            FROM ingredients i
            JOIN ingredient_nutrients in_n ON in_n.ingredient_id = i.id
-           WHERE in_n.nutrient_slug IN (${placeholders})
+           WHERE in_n.nutrient_slug IN (${allPlaceholders})
            ORDER BY i.name
-           LIMIT 15`,
+           LIMIT 20`,
         )
         .all(...gapSlugs) as { id: number; name: string }[]
-    ).map((c) => c.name);
+    );
 
-    // User preferences for filtering / search context (already fetched above
-    // as `prefs` — diet/allergies/dislikes/quick_easy fields overlap).
+    // Rank: ingredients covering macro gaps first, then the rest alphabetically.
+    // Single query for all macro-covering ingredient ids — avoids N per-candidate queries.
+    const macroCoveringIds = macroSlugs.length > 0
+      ? new Set(
+          (db
+            .prepare(
+              `SELECT DISTINCT ingredient_id FROM ingredient_nutrients WHERE nutrient_slug IN (${macroSlugs.map(() => "?").join(",")})`,
+            )
+            .all(...macroSlugs) as { ingredient_id: number }[]
+          ).map((r) => r.ingredient_id),
+        )
+      : new Set<number>();
+    const candidatesRanked = candidatesRaw
+      .map((c) => ({ ...c, coversMacro: macroCoveringIds.has(c.id) }))
+      .sort((a, b) => {
+        if (a.coversMacro !== b.coversMacro) return a.coversMacro ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+    const candidates = candidatesRanked.map((c) => c.name);
+
+    // User preferences for filtering / search context.
     const dietLine = prefs.diet ? `Diet: ${prefs.diet}.` : "";
     const allergyLine = prefs.allergies ? `Avoid: ${prefs.allergies}.` : "";
     const dislikeLine = prefs.disliked_ingredients ? `Dislikes: ${prefs.disliked_ingredients}.` : "";
     const easyLine = prefs.quick_easy ? "Prefers quick & easy." : "";
     const prefCtx = [dietLine, allergyLine, dislikeLine, easyLine].filter(Boolean).join(" ");
 
-    // Pick 1-2 candidate ingredients and search for meal ideas.
-    const picks = candidates.slice(0, 2);
+    // Pick up to 3 candidate ingredients (macro-covering first) and search
+    // for meal ideas.
+    const picks = candidates.slice(0, 3);
     const suggestions: { meal: string; ingredients: string[]; reasoning: string }[] = [];
     for (const ing of picks) {
       const q = `meal with ${ing} ${prefCtx}`.trim();
@@ -1104,7 +1131,7 @@ const suggest_meals = asTool(
           suggestions.push({
             meal: top.title.replace(/\s*[|\-–—].*$/, "").trim(),
             ingredients: [ing],
-            reasoning: `Covers ${topGaps.map((g) => g.name).join(", ")} via ${ing}. ` +
+            reasoning: `Covers ${gapsResult.gaps.slice(0, 8).map((g) => g.name).join(", ")} via ${ing}. ` +
               `Source: ${top.url}`,
           });
         }
@@ -1114,16 +1141,30 @@ const suggest_meals = asTool(
       if (suggestions.length >= 3) break;
     }
 
+    // Full result: macros (always), gaps (full list), ceilings, candidates,
+    // suggestions. The agent gets the complete nutrition picture to reason
+    // from — not a truncated top-5.
+    const macros = gapsResult.gaps
+      .filter((g) => g.category === "macro")
+      .map((g) => ({ slug: g.slug, name: g.name, amount: g.amount, rdi_value: g.rdi_value, unit: g.unit, pct: g.pct, deficit: g.deficit }));
+
     if (suggestions.length === 0 && candidates.length === 0) {
       return {
+        date: today,
+        macros,
+        gaps: gapsResult.gaps.map((g) => ({ name: g.name, pct: g.pct, deficit: g.deficit, unit: g.unit, category: g.category })),
+        ceilings: gapsResult.ceilings.map((g) => ({ name: g.name, pct: g.pct, amount: g.amount, rdi_value: g.rdi_value, unit: g.unit })),
+        candidates_considered: candidates,
         suggestions: [],
-        reason: `Gaps today: ${topGaps.map((g) => g.name).join(", ")}. No stored ingredients cover these yet — log meals with ingredients rich in these nutrients, or call lookup_ingredient to fetch some.`,
+        reason: `Gaps today: ${gapsResult.gaps.slice(0, 8).map((g) => g.name).join(", ")}. No stored ingredients cover these yet — log meals with ingredients rich in these nutrients, or call lookup_ingredient to fetch some.`,
       };
     }
 
     return {
       date: today,
-      gaps: topGaps.map((g) => ({ name: g.name, pct: g.pct, deficit: g.deficit, unit: g.unit })),
+      macros,
+      gaps: gapsResult.gaps.map((g) => ({ name: g.name, pct: g.pct, deficit: g.deficit, unit: g.unit, category: g.category })),
+      ceilings: gapsResult.ceilings.map((g) => ({ name: g.name, pct: g.pct, amount: g.amount, rdi_value: g.rdi_value, unit: g.unit })),
       candidates_considered: candidates,
       suggestions,
     };

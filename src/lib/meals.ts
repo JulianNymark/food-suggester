@@ -511,7 +511,7 @@ function backfillMacros(
   return rows;
 }
 
-// ---- gaps: nutrients under 80% RDI, sorted by deficit ----
+// ---- gaps: target nutrients, macros first, ceilings separated ----
 
 export type NutrientGap = {
   slug: string;
@@ -521,7 +521,22 @@ export type NutrientGap = {
   amount: number;
   rdi_value: number;
   pct: number;
-  deficit: number; // rdi - amount (g/mg/µg)
+  deficit: number; // rdi - amount (positive = short, negative = over)
+  rdi_kind: "target" | "ceiling";
+};
+
+export type NutritionGapsResult = {
+  date: string;
+  threshold: number;
+  // All target macros first (full status, even over 100%), then under-threshold
+  // target micros sorted by worst %. Ceiling nutrients are excluded — being
+  // under a ceiling is good, not a gap. Macros always appear so the agent sees
+  // the full macro picture regardless of whether each is technically a gap.
+  gaps: NutrientGap[];
+  // Ceiling nutrients over their soft threshold — the concern direction for
+  // ceilings is over-consumption, not deficiency. Empty when nothing is over.
+  ceilings: NutrientGap[];
+  has_rdi: boolean;
 };
 
 export function nutritionGaps(
@@ -529,17 +544,19 @@ export function nutritionGaps(
   date: string,
   prefs: UserPreferences,
   threshold: number = 80,
-): { date: string; threshold: number; gaps: NutrientGap[]; has_rdi: boolean } {
+): NutritionGapsResult {
   const summary = nutritionSummary(userId, date, prefs);
   const hasRdi = summary.nutrients.some(
     (n) => n.rdi_value != null && n.rdi_value > 0,
   );
-  const gaps: NutrientGap[] = summary.nutrients
-    .filter(
-      (n): n is NutrientTotal & { rdi_value: number; pct: number } =>
-        n.rdi_value != null && n.rdi_value > 0 && n.pct != null && n.pct < threshold,
-    )
-    .map((n) => ({
+
+  const targetMacros: NutrientGap[] = [];
+  const microGaps: NutrientGap[] = [];
+  const ceilingsOver: NutrientGap[] = [];
+
+  for (const n of summary.nutrients) {
+    if (n.rdi_value == null || n.rdi_value <= 0 || n.pct == null) continue;
+    const gap: NutrientGap = {
       slug: n.slug,
       name: n.name,
       unit: n.unit,
@@ -548,9 +565,38 @@ export function nutritionGaps(
       rdi_value: n.rdi_value,
       pct: n.pct,
       deficit: Math.round((n.rdi_value - n.amount) * 1000) / 1000,
-    }))
-    .sort((a, b) => a.pct - b.pct);
-  return { date, threshold, gaps, has_rdi: hasRdi };
+      rdi_kind: n.rdi_kind,
+    };
+
+    if (n.rdi_kind === "ceiling") {
+      // Ceiling concern is over-consumption. Flag only if over the soft
+      // threshold (where the bar starts reddening). Under = fine, not a gap.
+      const softPct = n.rdi_ceiling_soft_pct ?? 100;
+      if (n.pct >= softPct) ceilingsOver.push(gap);
+      continue;
+    }
+
+    // Target nutrient.
+    if (n.category === "macro") {
+      // Always include all target macros — the agent needs the full macro
+      // picture (even over-100% macros) to make informed suggestions.
+      targetMacros.push(gap);
+    } else if (n.pct < threshold) {
+      microGaps.push(gap);
+    }
+  }
+
+  targetMacros.sort((a, b) => a.pct - b.pct);
+  microGaps.sort((a, b) => a.pct - b.pct);
+  ceilingsOver.sort((a, b) => b.pct - a.pct); // worst over-consumption first
+
+  return {
+    date,
+    threshold,
+    gaps: [...targetMacros, ...microGaps],
+    ceilings: ceilingsOver,
+    has_rdi: hasRdi,
+  };
 }
 
 // ---- per-meal nutrition (for the history page) ----
