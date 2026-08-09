@@ -192,6 +192,27 @@ function countStars(nutrients: BreakdownNutrient[]): number {
   }).length;
 }
 
+// Single star + "X/5" score badge. The star is filled when at least one
+// macronutrient goal (out of the 5 in STAR_SLUGS) was hit, unfilled only
+// when every goal was missed — a gentle "this day wasn't great" nudge.
+function StarScore({ stars }: { stars: number }) {
+  const filled = stars > 0;
+  return (
+    <span className="flex items-center gap-1 leading-none">
+      {stars}/5
+      <Star
+        className="h-4 w-4"
+        fill={filled ? "oklch(0.82 0.17 85)" : "none"}
+        strokeWidth={1.5}
+        style={{
+          color: filled ? "oklch(0.82 0.17 85)" : "var(--border)",
+          marginTop: -2.5,
+        }}
+      />
+    </span>
+  );
+}
+
 function shortDate(iso: string): string {
   const d = new Date(iso + "T00:00:00");
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -924,19 +945,7 @@ function DayDetail({
           <span>
             {meals.length} entr{meals.length === 1 ? "y" : "ies"} · {kcal} kcal
           </span>
-          <span className="flex gap-1">
-            {Array.from({ length: 5 }, (_, i) => (
-              <Star
-                key={i}
-                className="h-4 w-4"
-                fill={i < stars ? "oklch(0.82 0.17 85)" : "none"}
-                strokeWidth={1.5}
-                style={{
-                  color: i < stars ? "oklch(0.82 0.17 85)" : "var(--border)",
-                }}
-              />
-            ))}
-          </span>
+          <StarScore stars={stars} />
         </div>
       </DialogDescription>
 
@@ -1031,26 +1040,19 @@ function DailyList({
               style={{ cursor: "pointer", textAlign: "left", width: "100%" }}
               onClick={() => setDetailDate(date)}
             >
-              <div className="flex items-baseline gap-2">
-                <strong style={{ fontSize: "0.95rem" }}>
-                  {shortDate(date)}
-                </strong>
-                <span style={{ fontSize: "0.85rem" }}>{kcal} kcal</span>
+              <strong style={{ fontSize: "0.95rem" }}>
+                {longDate(date)}
+              </strong>
+              <div
+                className="flex items-center gap-3"
+                style={{ marginTop: 4, fontSize: "0.85rem" }}
+              >
+                <span>
+                  {dayMeals.length} entr
+                  {dayMeals.length === 1 ? "y" : "ies"} · {kcal} kcal
+                </span>
+                <StarScore stars={stars} />
               </div>
-              <span className="flex gap-1" style={{ marginTop: 4 }}>
-                {Array.from({ length: 5 }, (_, i) => (
-                  <Star
-                    key={i}
-                    className="h-4 w-4"
-                    fill={i < stars ? "oklch(0.82 0.17 85)" : "none"}
-                    strokeWidth={1.5}
-                    style={{
-                      color:
-                        i < stars ? "oklch(0.82 0.17 85)" : "var(--border)",
-                    }}
-                  />
-                ))}
-              </span>
             </button>
           );
         })}
@@ -1094,7 +1096,7 @@ function DailyList({
           if (!open) setDetailDate(null);
         }}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-2xl md:max-w-3xl lg:max-w-4xl">
           {detailDate && detailMeals && (
             <DayDetail
               date={detailDate}
