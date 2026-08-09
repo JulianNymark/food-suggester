@@ -470,3 +470,29 @@
     gap: 0.4rem 1rem;
   }
 }
+
+/* Animated "thinking" indicator — three bouncing dots, replaces the old
+   static "thinking…" text. Visible motion invites waiting instead of
+   navigating away. Optional "· N tool calls" count rides along (live
+   transcript feed) so the user sees the agent is making progress. */
+@keyframes dot-bounce {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.4; }
+  40% { transform: translateY(-4px); opacity: 1; }
+}
+.thinking-dots {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+}
+.thinking-dots .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: dot-bounce 1.2s infinite ease-in-out both;
+}
+.thinking-dots .dot:nth-child(2) { animation-delay: 0.16s; }
+.thinking-dots .dot:nth-child(3) { animation-delay: 0.32s; }
+@media (prefers-reduced-motion: reduce) {
+  .thinking-dots .dot { animation: none; opacity: 0.7; }
+}

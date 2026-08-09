@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Markdown } from "@/components/Markdown";
+import { ThinkingIndicator } from "@/components/ThinkingIndicator";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 type TranscriptEntry = {
   tool: string;
@@ -11,11 +13,23 @@ type TranscriptEntry = {
   result: unknown;
 };
 
-type Msg = {
+type Turn = {
+  id: number;
   role: "user" | "assistant";
   content: string;
-  transcript?: TranscriptEntry[];
+  transcript: TranscriptEntry[] | null;
+  status: "pending" | "done" | "error";
+  error: string | null;
+  createdAt: string;
 };
+
+// Poll while an assistant turn is pending — this is what makes the tool-call
+// feed feel "live" and what lets the reply survive a refresh/nav-away: the
+// server (not client memory) is the source of truth for turn state.
+const POLL_MS = 1500;
+// Matches the backend's sliding window intent (§ chat_turns): show the last
+// exchange for context + whatever's in flight, not a full transcript.
+const DISPLAY_LIMIT = 4;
 
 function summarizeResult(r: unknown): string {
   if (r == null || typeof r !== "object") return String(r);
@@ -46,22 +60,89 @@ function summarizeResult(r: unknown): string {
   return JSON.stringify(r).slice(0, 120);
 }
 
+function TranscriptList({ entries }: { entries: TranscriptEntry[] }) {
+  return (
+    <ul style={{ marginTop: 4, paddingLeft: 16 }}>
+      {entries.map((t, j) => (
+        <li key={j}>
+          <code>{t.tool}</code>
+          {" → "}
+          <span style={{ color: t.ok ? "inherit" : "var(--warning)" }}>
+            {summarizeResult(t.result)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Chat() {
   const router = useRouter();
-  const [messages, setMessages] = useState<Msg[]>([]);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [loading, setLoading] = useState(true);
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useRef(true);
+  const wasPending = useRef(false);
+
+  const hasPending = turns.some((t) => t.role === "assistant" && t.status === "pending");
+
+  const fetchTurns = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/chat/turns?limit=${DISPLAY_LIMIT}`);
+      const body = await res.json().catch(() => null);
+      if (!mounted.current) return;
+      if (res.ok && body?.turns) setTurns(body.turns as Turn[]);
+    } catch {
+      // network blip — the poll interval will retry
+    }
+  }, []);
+
+  // Initial hydration: re-populate the chat from the server on mount, so a
+  // refresh or navigating back doesn't lose the last exchange or an
+  // in-flight reply.
+  useEffect(() => {
+    mounted.current = true;
+    (async () => {
+      await fetchTurns();
+      if (mounted.current) setLoading(false);
+    })();
+    return () => {
+      mounted.current = false;
+      if (pollTimer.current) clearTimeout(pollTimer.current);
+    };
+  }, [fetchTurns]);
+
+  // Poll while a reply is in flight. Re-fetching the small recent-turns
+  // window (rather than diffing a "since" cursor) keeps this simple and
+  // correct — the pending turn's growing transcript and eventual
+  // done/error status come back on every tick.
+  useEffect(() => {
+    if (!hasPending) {
+      if (wasPending.current) {
+        // Just finished — the agent may have changed DB state (meals,
+        // ingredients); refresh server-rendered sections of the page.
+        router.refresh();
+      }
+      wasPending.current = false;
+      return;
+    }
+    wasPending.current = true;
+    pollTimer.current = setTimeout(fetchTurns, POLL_MS);
+    return () => {
+      if (pollTimer.current) clearTimeout(pollTimer.current);
+    };
+  }, [hasPending, turns, fetchTurns, router]);
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
     const text = input.trim();
-    if (!text || busy) return;
-    setBusy(true);
+    if (!text || hasPending) return;
     setErr(null);
     setInput("");
-    const userMsg: Msg = { role: "user", content: text };
-    setMessages((m) => [...m, userMsg]);
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -69,30 +150,78 @@ export function Chat() {
         body: JSON.stringify({ message: text }),
       });
       const body = await res.json().catch(() => null);
-      if (!res.ok) {
-        setErr(body?.error?.message ?? `Failed (${res.status})`);
+      if (res.status === 409) {
+        // Cross-tab/refresh race — a reply is already in flight server-side.
+        // Re-sync immediately so its pending bubble shows up right away.
+        setErr("The agent is still working on your last message.");
+        fetchTurns();
         return;
       }
-      const assistant: Msg = {
-        role: "assistant",
-        content: body.reply ?? "(no reply)",
-        transcript: body.transcript ?? [],
-      };
-      setMessages((m) => [...m, assistant]);
-      // The agent may have changed DB state (added/edited/deleted meals,
-      // looked up ingredients) — refresh server-rendered data on the page.
-      router.refresh();
+      if (!res.ok) {
+        setErr(body?.error?.message ?? `Failed (${res.status})`);
+        setInput(text);
+        return;
+      }
+      // Optimistic append so the user's message appears instantly; the next
+      // poll tick reconciles with server truth (growing transcript, etc.).
+      const now = new Date().toISOString();
+      setTurns((prev) =>
+        [
+          ...prev,
+          { id: body.userTurnId, role: "user" as const, content: text, transcript: null, status: "done" as const, error: null, createdAt: now },
+          { id: body.assistantTurnId, role: "assistant" as const, content: "", transcript: [], status: "pending" as const, error: null, createdAt: now },
+        ].slice(-DISPLAY_LIMIT),
+      );
     } catch {
       setErr("Network error");
+      setInput(text);
+    }
+  }
+
+  async function clearHistory() {
+    setClearBusy(true);
+    try {
+      const res = await fetch("/api/chat/turns", { method: "DELETE" });
+      if (res.ok) setTurns([]);
+    } catch {
+      // silent — the 24h expiry sweep will catch it either way
     } finally {
-      setBusy(false);
+      setClearBusy(false);
+      setConfirmClear(false);
     }
   }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <span className="muted" style={{ fontSize: "0.78rem" }}>
+          Chat history is kept for 24h (just enough for follow-ups like
+          &quot;undo that&quot;), then deleted automatically.
+        </span>
+        {turns.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setConfirmClear(true)}
+            className="link-btn"
+            style={{ fontSize: "0.78rem", flexShrink: 0 }}
+          >
+            Clear chat
+          </button>
+        )}
+      </div>
+      <ConfirmDialog
+        open={confirmClear}
+        onOpenChange={setConfirmClear}
+        title="Clear chat history?"
+        description="Deletes your recent messages now instead of waiting for the 24h expiry. This doesn't affect logged meals or data — only the chat log."
+        confirmLabel="Clear"
+        cancelLabel="Cancel"
+        destructive
+        busy={clearBusy}
+        onConfirm={clearHistory}
+      />
       <div style={{ maxHeight: "55vh", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
-        {messages.length === 0 && (
+        {!loading && turns.length === 0 && (
           <>
             <p className="muted" style={{ fontSize: "0.9rem", padding: "0.5rem 0" }}>
               Tell it what you ate, ask for meal suggestions, or point out
@@ -115,50 +244,46 @@ export function Chat() {
             </details>
           </>
         )}
-        {messages.map((m, i) => (
+        {turns.map((t) => (
           <div
-            key={i}
+            key={t.id}
             style={{
-              alignSelf: m.role === "user" ? "flex-end" : "flex-start",
+              alignSelf: t.role === "user" ? "flex-end" : "flex-start",
               maxWidth: "85%",
-              background: m.role === "user" ? "var(--primary)" : "var(--card)",
-              color: m.role === "user" ? "var(--primary-foreground)" : "var(--foreground)",
+              background: t.role === "user" ? "var(--primary)" : "var(--card)",
+              color: t.role === "user" ? "var(--primary-foreground)" : "var(--foreground)",
               border: "1px solid var(--border)",
               borderRadius: 12,
               padding: "10px 14px",
               lineHeight: 1.5,
             }}
           >
-            {m.role === "assistant" ? (
-              <Markdown>{m.content}</Markdown>
+            {t.role === "user" ? (
+              <div style={{ whiteSpace: "pre-wrap" }}>{t.content}</div>
+            ) : t.status === "pending" ? (
+              <>
+                <ThinkingIndicator toolCallCount={t.transcript?.length ?? 0} />
+                {t.transcript && t.transcript.length > 0 && (
+                  <TranscriptList entries={t.transcript} />
+                )}
+              </>
+            ) : t.status === "error" ? (
+              <div style={{ color: "var(--warning)" }}>
+                {t.error ?? "Something went wrong."}
+              </div>
             ) : (
-              <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
+              <Markdown>{t.content}</Markdown>
             )}
-            {m.transcript && m.transcript.length > 0 && (
+            {t.role === "assistant" && t.status !== "pending" && t.transcript && t.transcript.length > 0 && (
               <details style={{ marginTop: 6, fontSize: "0.8rem", opacity: 0.85 }}>
                 <summary style={{ cursor: "pointer" }}>
-                  {m.transcript.length} tool call{m.transcript.length === 1 ? "" : "s"}
+                  {t.transcript.length} tool call{t.transcript.length === 1 ? "" : "s"}
                 </summary>
-                <ul style={{ marginTop: 4, paddingLeft: 16 }}>
-                  {m.transcript.map((t, j) => (
-                    <li key={j}>
-                      <code>{t.tool}</code>
-                      {" → "}
-                      <span style={{ color: t.ok ? "inherit" : "var(--warning)" }}>
-                        {summarizeResult(t.result)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                <TranscriptList entries={t.transcript} />
               </details>
             )}
           </div>
         ))}
-        {busy && (
-          <div className="muted" style={{ alignSelf: "flex-start", fontSize: "0.85rem" }}>
-            thinking…
-          </div>
-        )}
       </div>
 
       {err && <div style={{ color: "var(--warning)" }}>{err}</div>}
@@ -176,15 +301,15 @@ export function Chat() {
           placeholder={"Message the dietitian… (Enter to send, Shift+Enter for new line)"}
           rows={4}
           style={{ width: "100%", minHeight: "120px", resize: "vertical" }}
-          disabled={busy}
+          disabled={hasPending}
           maxLength={8000}
         />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <span className="muted" style={{ fontSize: "0.8rem" }}>
             {input.length}/8000
           </span>
-          <button type="submit" disabled={busy || !input.trim()}>
-            {busy ? "…" : "Send"}
+          <button type="submit" disabled={hasPending || !input.trim()}>
+            {hasPending ? "…" : "Send"}
           </button>
         </div>
       </form>

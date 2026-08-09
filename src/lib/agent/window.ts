@@ -1,29 +1,31 @@
+import { getDb } from "@/lib/db";
 import type { ChatMessage } from "@/lib/agent/loop";
 
-// In-memory stores. We run a single fly.io machine, so process memory is fine.
-// A restart wipes both — acceptable: chat history is deliberately ephemeral
-// (rolling 1–2 msg window only), and rate limits reset (a user could get one
-// extra burst right after a restart; not worth persisting).
+// Chat-turn persistence lives in SQLite (chat_turns table), not in process
+// memory — survives refresh, navigation, phone lock, and fly.io machine
+// auto-stop/restart. The agent context window is the last 1 user + 1
+// assistant turn (≤24h old, status='done'); 24h-expiry + stale-pending
+// sweeps run at boot (see sweepStaleChatTurns in db.ts).
 
-const WINDOW_SIZE = 2; // last 2 messages: 1 user + 1 assistant
-
-const windows = new Map<number, ChatMessage[]>();
+const WINDOW_ROWS = 2; // 1 user + 1 assistant, most recent
 
 export function getWindow(userId: number): ChatMessage[] {
-  return windows.get(userId) ?? [];
-}
-
-export function pushWindow(userId: number, user: string, assistant: string): void {
-  const next = [...getWindow(userId), { role: "user" as const, content: user }, { role: "assistant" as const, content: assistant }];
-  // Keep only the most recent WINDOW_SIZE messages.
-  windows.set(userId, next.slice(-WINDOW_SIZE));
-}
-
-export function clearWindow(userId: number): void {
-  windows.delete(userId);
+  const rows = getDb()
+    .prepare(
+      `SELECT role, content FROM chat_turns
+        WHERE user_id = ? AND status = 'done'
+          AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-24 hours')
+        ORDER BY id DESC
+        LIMIT ?`,
+    )
+    .all(userId, WINDOW_ROWS) as { role: "user" | "assistant"; content: string }[];
+  // Rows come back newest-first; the loop wants chronological order.
+  return rows.reverse();
 }
 
 // ---- rate limit: N messages per hour per user ----
+// In-memory is fine — rate limits resetting on restart just means a user
+// could get one extra burst right after a restart; not worth persisting.
 
 const RATE_LIMIT_PER_HOUR = Number(process.env.AGENT_RATE_LIMIT_PER_HOUR) || 30;
 const HOUR_MS = 60 * 60 * 1000;

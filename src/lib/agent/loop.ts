@@ -165,16 +165,25 @@ export async function runAgentLoop(opts: {
   userMessage: string;
   window: ChatMessage[];
   locale?: { country?: string; region?: string } | null;
+  turnId?: number; // assistant chat_turn row to stream incremental transcript into
 }): Promise<AgentResult> {
   const llm = getLlm();
   const ctx: ToolCtx = { userId: opts.userId, isAdmin: opts.isAdmin, locale: opts.locale ?? null };
   const { tools, dispatch } = buildTools(ctx);
+
+  // Incremental transcript persistence: each tool call appends to the
+  // chat_turns.transcript JSON column so polling clients see it grow live.
+  // Prepared once per loop invocation; no-op when turnId is absent.
+  const updateTranscript = getDb().prepare(
+    `UPDATE chat_turns SET transcript = ? WHERE id = ?`,
+  );
 
   log.info("agent.loop.start", {
     user_id: opts.userId,
     msg_len: opts.userMessage.length,
     window_len: opts.window.length,
     locale: opts.locale ?? null,
+    turn_id: opts.turnId ?? null,
   });
 
   // Resolve the user's selected OpenRouter providers once per turn — the loop
@@ -281,6 +290,9 @@ export async function runAgentLoop(opts: {
           result: preview(result, 200),
         });
         transcript.push({ tool: name ?? "?", args, ok, result });
+        if (opts.turnId != null) {
+          updateTranscript.run(JSON.stringify(transcript), opts.turnId);
+        }
         messages.push({
           role: "tool",
           tool_call_id: call.id,

@@ -155,6 +155,23 @@ CREATE TABLE IF NOT EXISTS nutrient_overlaps (
   PRIMARY KEY (source_slug, target_slug)
 );
 
+-- Chat turns: the rolling message log. Replaces the in-memory window Map —
+-- survives refresh/navigation (client re-hydrates from GET /api/chat/turns)
+-- and survives process restart (data is on the fly.io volume). Sliding window:
+-- agent reads last 2 rows (1 user + 1 assistant) for "undo that" context;
+-- 24h expiry swept at boot. status='pending' marks an assistant turn whose
+-- agent loop is still running; the client polls until it flips to done/error.
+CREATE TABLE IF NOT EXISTS chat_turns (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role        TEXT NOT NULL,              -- 'user' | 'assistant'
+  content     TEXT NOT NULL,
+  transcript  TEXT,                       -- JSON array of TranscriptEntry (assistant turns only); updated incrementally as tool calls complete
+  status      TEXT NOT NULL DEFAULT 'done', -- 'pending' | 'done' | 'error'
+  error       TEXT,                       -- error message when status='error'
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
 -- indexes
 CREATE INDEX IF NOT EXISTS idx_meals_user_eaten ON meals (user_id, eaten_at);
 CREATE INDEX IF NOT EXISTS idx_meals_user_local_date ON meals (user_id, local_date);
@@ -163,6 +180,8 @@ CREATE INDEX IF NOT EXISTS idx_ingredient_nutrients_ing ON ingredient_nutrients 
 CREATE INDEX IF NOT EXISTS idx_ingredients_name ON ingredients (name);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_user ON llm_usage (user_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage (created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_turns_user ON chat_turns (user_id, id);
+CREATE INDEX IF NOT EXISTS idx_chat_turns_pending ON chat_turns (user_id, status) WHERE status = 'pending';
 `;
 
 function migrate(db: Database.Database) {
@@ -432,6 +451,21 @@ export function seedNutrients(db: Database.Database) {
   insertMany(NUTRIENT_SEED);
 }
 
+// Boot-time sweep of chat_turns: (1) drop rows older than 24h to bound
+// storage, (2) flip any assistant turn stuck in 'pending' for >3 min to
+// 'error' — happens only if the process crashed or was redeployed mid-loop
+// (a healthy loop resolves in ≤~1 min). The user re-sends; given 24h expiry
+// and the ephemeral design, recovery-by-resend is the right UX.
+export function sweepStaleChatTurns(db: Database.Database) {
+  db.exec(`DELETE FROM chat_turns WHERE created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-24 hours')`);
+  db.prepare(
+    `UPDATE chat_turns
+       SET status = 'error', error = 'Server restarted mid-reply — please resend.'
+       WHERE role = 'assistant' AND status = 'pending'
+         AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 minutes')`,
+  ).run();
+}
+
 export function getDb(): Database.Database {
   if (_db) return _db;
   mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -440,6 +474,7 @@ export function getDb(): Database.Database {
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA);
   migrate(db);
+  sweepStaleChatTurns(db);
   _db = db;
   return _db;
 }
