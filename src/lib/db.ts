@@ -328,8 +328,8 @@ function migrate(db: Database.Database) {
       sedentary: { lifestyle: "sedentary", hours: 0, intensity: "light" },
       light: { lifestyle: "light", hours: 0, intensity: "light" },
       moderate: { lifestyle: "moderate", hours: 4, intensity: "moderate" },
-      active: { lifestyle: "active", hours: 7, intensity: "intense" },
-      very_active: { lifestyle: "active", hours: 12, intensity: "intense" },
+      active: { lifestyle: "active", hours: 7, intensity: "vigorous" },
+      very_active: { lifestyle: "active", hours: 12, intensity: "vigorous" },
     };
     const upd = db.prepare(
       `UPDATE preferences SET lifestyle_activity = ?, exercise_hours_per_week = ?, exercise_intensity = ? WHERE user_id = ? AND lifestyle_activity IS NULL`,
@@ -339,6 +339,13 @@ function migrate(db: Database.Database) {
       upd.run(m.lifestyle, m.hours, m.intensity, row.user_id);
     }
   }
+
+  // One-time enum remap: exercise_intensity values "light"→"easy" and
+  // "intense"→"vigorous" (renamed to align with the 2024 Compendium's own
+  // intensity labels). Idempotent: once remapped, the old values don't
+  // exist so the UPDATE matches nothing.
+  db.prepare(`UPDATE preferences SET exercise_intensity = 'easy' WHERE exercise_intensity = 'light'`).run();
+  db.prepare(`UPDATE preferences SET exercise_intensity = 'vigorous' WHERE exercise_intensity = 'intense'`).run();
 
   // Backfill local_date on meals that predate the column. The calendar date
   // is a historical fact about when the user ate the meal, computed from

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { InfoButton } from "@/components/InfoButton";
 
 type Prefs = {
   diet: string | null;
@@ -46,9 +47,9 @@ const LIFESTYLE_LEVELS: { value: string; label: string }[] = [
 ];
 
 const EXERCISE_INTENSITIES: { value: string; label: string }[] = [
-  { value: "light", label: "Light (normal lifting, 8-15 reps, full rest)" },
-  { value: "moderate", label: "Moderate (squats/deadlifts, explosive effort)" },
-  { value: "intense", label: "Intense (vigorous lifting, to failure, bodybuilding)" },
+  { value: "easy", label: "Easy (gentle pace — yoga, walking, Pilates)" },
+  { value: "moderate", label: "Moderate (working but sustainable — gym, cycling, swimming)" },
+  { value: "vigorous", label: "Vigorous (pushing hard — running, HIIT, heavy lifting)" },
 ];
 
 export function PreferencesForm({ initial }: { initial: Prefs }) {
@@ -293,13 +294,33 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
       </label>
 
       <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <span>
+        <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
           Daily lifestyle activity{" "}
           {!initial.lifestyle_activity_set && (
             <span className="muted" style={{ fontSize: "0.8rem" }}>
               — using default of sedentary
             </span>
           )}
+          <InfoButton
+            label="Daily lifestyle activity"
+            description="Your non-exercise daily movement — job type, commuting, chores, steps. This is separate from structured workouts (which you log below)."
+            detail={
+              "Sedentary\n" +
+              "  • Desk job, drive to work, minimal walking\n" +
+              "  • Under 5,000 steps/day\n" +
+              "  • Evening is mostly screen-based\n\n" +
+              "Light\n" +
+              "  • Some walking during the day, 5,000-7,000 steps\n" +
+              "  • Might walk to the store, do light chores\n" +
+              "  • No structured exercise (that goes in the exercise fields below)\n\n" +
+              "Moderate\n" +
+              "  • On your feet part of the day — teacher, retail, healthcare\n" +
+              "  • 8,000-10,000 steps/day\n\n" +
+              "Active\n" +
+              "  • Physical job — construction, farming, warehouse\n" +
+              "  • Or very active daily life, 10,000+ steps"
+            }
+          />
         </span>
         <select
           value={lifestyleActivity}
@@ -317,13 +338,26 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
       </label>
 
       <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <span>
+        <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
           Exercise hours per week{" "}
           {!initial.exercise_hours_per_week_set && (
             <span className="muted" style={{ fontSize: "0.8rem" }}>
               — using default of 0
             </span>
           )}
+          <InfoButton
+            label="Exercise hours per week"
+            description="Total hours of structured exercise per week — gym sessions, runs, yoga classes, bike rides, etc."
+            detail={
+              "Count actual exercise time, not including warm-up, changing, or driving.\n\n" +
+              "Examples:\n" +
+              "  • Two 45-min gym sessions = 1.5 hours\n" +
+              "  • Three 30-min runs = 1.5 hours\n" +
+              "  • One 60-min yoga class = 1 hour\n" +
+              "  • Daily 20-min walks = 2.3 hours\n\n" +
+              "If you don't do any structured exercise, set this to 0 — your daily walking and movement are already captured by the lifestyle activity setting above."
+            }
+          />
         </span>
         <input
           type="number"
@@ -339,13 +373,35 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
       </label>
 
       <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <span>
+        <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
           Exercise intensity{" "}
           {!initial.exercise_intensity_set && (
             <span className="muted" style={{ fontSize: "0.8rem" }}>
-              — using default of light
+              — using default of moderate
             </span>
           )}
+          <InfoButton
+            label="Exercise intensity"
+            description="How hard you push during structured exercise. MET values from the 2024 Adult Compendium of Physical Activities."
+            detail={
+              "Easy (~3.0 MET): Gentle pace, barely breaks a sweat.\n" +
+              "  • Gym: light weights, just going through the motions, long rests\n" +
+              "  • Yoga: Hatha, gentle/restorative, Vinyasa\n" +
+              "  • Walking: casual pace (2-3 mph)\n" +
+              "  • Pilates, light stretching, easy cycling\n\n" +
+              "Moderate (~5.0 MET): Working but sustainable — you could hold a conversation.\n" +
+              "  • Gym: 8-15 reps with rest between sets, moderate weights\n" +
+              "  • Yoga: Power, Hot, Surya Namaskar\n" +
+              "  • Walking: brisk pace (3.5-4 mph)\n" +
+              "  • Cycling at steady pace, swimming laps, dance fitness\n" +
+              "  • Most regular gym-goers are here — this is the most common pick\n\n" +
+              "Vigorous (~7.0 MET): Pushing hard, sweating heavily, can't talk.\n" +
+              "  • Gym: heavy weights with minimal rest, supersets, circuits\n" +
+              "  • Running (6+ mph / 10 min mile), HIIT, Tabata\n" +
+              "  • Fast cycling, vigorous swimming\n" +
+              "  • Kettlebell circuits, jump rope"
+            }
+          />
         </span>
         <select
           value={exerciseIntensity}

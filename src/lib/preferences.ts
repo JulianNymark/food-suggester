@@ -34,24 +34,27 @@ export const LIFESTYLE_MULTIPLIERS: Record<LifestyleLevel, number> = {
 
 // Structured exercise intensity — used to look up a MET (Metabolic
 // Equivalent of Task) value for the calorie cost of workouts. MET values
-// are from the 2024 Adult Compendium of Physical Activities (codes noted
-// below). The MET formula: kcal = MET × weight_kg × hours.
-export type ExerciseIntensity = "light" | "moderate" | "intense";
+// are from the 2024 Adult Compendium of Physical Activities.
+export type ExerciseIntensity = "easy" | "moderate" | "vigorous";
 
-// 2024 Adult Compendium MET values for resistance/strength training.
-// Source: pacompendium.com / calorique.io 2024 Compendium guide.
-//   light:    3.5 MET (code 02054 — resistance training, 8-15 reps, full rest)
-//   moderate: 5.0 MET (code 02052 — squats/deadlifts, explosive effort)
-//   intense:  6.0 MET (code 02050 — vigorous lifting, to failure, bodybuilding)
+// Average MET values across common activities at each intensity tier.
+// The 2024 Compendium classifies: Light <3.0, Moderate 3.0-6.0, Vigorous >6.0.
+// We use the midpoint of each band, averaged across activity types:
+//   easy:     3.0 MET — gentle yoga (2.3-2.7), casual walking (3.0), Pilates (2.8)
+//   moderate: 5.0 MET — gym training 8-15 reps w/ rest (3.5), brisk walking (4.3),
+//             cycling (5.0), swimming (5.8), power yoga (4.0), dance fitness (6.0)
+//   vigorous: 7.0 MET — HIIT (7.0), running (9.8), heavy supersets (6.0+),
+//             fast cycling (8.0), kettlebell circuits (7.5)
+// Source: pacompendium.com / traincalc.com/met-values/exercise (2024 Compendium)
 export const EXERCISE_METS: Record<ExerciseIntensity, number> = {
-  light: 3.5,
+  easy: 3.0,
   moderate: 5.0,
-  intense: 6.0,
+  vigorous: 7.0,
 };
 
 export const DEFAULT_LIFESTYLE: LifestyleLevel = "sedentary";
 export const DEFAULT_EXERCISE_HOURS = 0;
-export const DEFAULT_EXERCISE_INTENSITY: ExerciseIntensity = "light";
+export const DEFAULT_EXERCISE_INTENSITY: ExerciseIntensity = "moderate";
 
 // Legacy activity level — kept for backward compat. Old installs may still
 // have this column. Migration backfills the new fields from it. No longer

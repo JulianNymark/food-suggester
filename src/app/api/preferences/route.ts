@@ -18,7 +18,7 @@ const VALID_DIETS = [
 const VALID_GENDERS = ["male", "female", "other"];
 const VALID_ACTIVITY_LEVELS = ["sedentary", "light", "moderate", "active", "very_active"];
 const VALID_LIFESTYLE_LEVELS = ["sedentary", "light", "moderate", "active"];
-const VALID_EXERCISE_INTENSITIES = ["light", "moderate", "intense"];
+const VALID_EXERCISE_INTENSITIES = ["easy", "moderate", "vigorous"];
 
 export async function GET() {
   try {

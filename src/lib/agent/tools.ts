@@ -620,8 +620,8 @@ const set_user_preferences = asTool(
       },
       exercise_intensity: {
         type: "string",
-        enum: ["light", "moderate", "intense"],
-        description: "Intensity of structured exercise. light=normal resistance training, 8-15 reps, full rest (3.5 MET); moderate=squats/deadlifts, explosive effort (5.0 MET); intense=vigorous lifting, to failure, bodybuilding (6.0 MET). MET values from the 2024 Adult Compendium.",
+        enum: ["easy", "moderate", "vigorous"],
+        description: "Intensity of structured exercise, matching the 2024 Compendium's own bands. easy=gentle pace, barely breaks a sweat (gentle yoga, casual walking, Pilates, light stretching) ~3.0 MET; moderate=working but sustainable (gym training 8-15 reps with rest, brisk walking, cycling, swimming, power yoga, dance fitness) ~5.0 MET; vigorous=pushing hard, can't hold a conversation (running, HIIT, heavy supersets with minimal rest, fast cycling, kettlebell circuits) ~7.0 MET.",
       },
       timezone: { type: "string", description: "IANA timezone, e.g. 'Europe/Oslo', 'America/New_York'. Used to determine what day is 'today'." },
     },
@@ -657,7 +657,7 @@ const set_user_preferences = asTool(
       patch.exercise_hours_per_week = args.exercise_hours_per_week;
     if (
       typeof args.exercise_intensity === "string" &&
-      ["light", "moderate", "intense"].includes(args.exercise_intensity)
+      ["easy", "moderate", "vigorous"].includes(args.exercise_intensity)
     )
       patch.exercise_intensity = args.exercise_intensity;
     if (typeof args.timezone === "string" && isValidTimezone(args.timezone))
