@@ -209,16 +209,18 @@ export function NutritionBreakdown({
 
   return (
     <>
-      {macros.map((n) => (
-        <NutrientRow
-          key={n.slug}
-          n={n}
-          description={nutrientMeta?.get(n.slug)?.description}
-          weightKg={weightKg}
-          tdeeKcal={tdeeKcal}
-          compact={compact}
-        />
-      ))}
+      <div>
+        {macros.map((n) => (
+          <NutrientRow
+            key={n.slug}
+            n={n}
+            description={nutrientMeta?.get(n.slug)?.description}
+            weightKg={weightKg}
+            tdeeKcal={tdeeKcal}
+            compact={compact}
+          />
+        ))}
+      </div>
 
       {restCount > 0 && (
         <details style={{ marginTop: macros.length ? 8 : 0 }}>

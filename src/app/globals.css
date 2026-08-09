@@ -338,6 +338,11 @@
   align-items: center;
   justify-content: center;
 }
+/* Lucide's Star glyph sits slightly low in its bbox; nudge up so it
+   optically centers against the nutrient name/amount text. */
+.nutri-star svg {
+  margin-top: -3px;
+}
 .nutri-row--compact .nutri-star {
   flex-basis: 20px;
 }
@@ -357,10 +362,18 @@
   .nutri-row-bottom {
     display: contents;
   }
-  .nutri-name { order: 1; }
-  .nutri-bar-cell { order: 2; }
-  .nutri-amount { order: 3; }
-  .nutri-star { order: 4; }
+  .nutri-name {
+    order: 1;
+  }
+  .nutri-bar-cell {
+    order: 2;
+  }
+  .nutri-amount {
+    order: 3;
+  }
+  .nutri-star {
+    order: 4;
+  }
 }
 .nutri-name {
   display: flex;
@@ -498,8 +511,16 @@
    navigating away. Optional "· N tool calls" count rides along (live
    transcript feed) so the user sees the agent is making progress. */
 @keyframes dot-bounce {
-  0%, 80%, 100% { transform: translateY(0); opacity: 0.4; }
-  40% { transform: translateY(-4px); opacity: 1; }
+  0%,
+  80%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  40% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
 }
 .thinking-dots {
   display: inline-flex;
@@ -513,8 +534,15 @@
   background: var(--muted);
   animation: dot-bounce 1.2s infinite ease-in-out both;
 }
-.thinking-dots .dot:nth-child(2) { animation-delay: 0.16s; }
-.thinking-dots .dot:nth-child(3) { animation-delay: 0.32s; }
+.thinking-dots .dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.thinking-dots .dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
 @media (prefers-reduced-motion: reduce) {
-  .thinking-dots .dot { animation: none; opacity: 0.7; }
+  .thinking-dots .dot {
+    animation: none;
+    opacity: 0.7;
+  }
 }
