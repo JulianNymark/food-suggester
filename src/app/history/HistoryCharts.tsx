@@ -1,6 +1,12 @@
 "use client";
 
-import { useState, useMemo, useRef, useEffect, type CSSProperties } from "react";
+import {
+  useState,
+  useMemo,
+  useRef,
+  useEffect,
+  type CSSProperties,
+} from "react";
 import Link from "next/link";
 import {
   Chart as ChartJS,
@@ -21,9 +27,24 @@ import {
 } from "chart.js";
 import { Chart } from "react-chartjs-2";
 import { MatrixController, MatrixElement } from "chartjs-chart-matrix";
-import { NutritionBreakdown, type BreakdownNutrient } from "@/components/NutritionBreakdown";
+import {
+  NutritionBreakdown,
+  type BreakdownNutrient,
+} from "@/components/NutritionBreakdown";
 import { RelativeTime } from "@/components/RelativeTime";
-import { dateInTimezone, todayInTimezone, isValidTimezone, DEFAULT_TIMEZONE } from "@/lib/time";
+import { Star } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import {
+  dateInTimezone,
+  todayInTimezone,
+  isValidTimezone,
+  DEFAULT_TIMEZONE,
+} from "@/lib/time";
 import { MealActions } from "./MealActions";
 
 ChartJS.register(
@@ -50,7 +71,12 @@ export type MealWithData = {
   description: string;
   eaten_at: string;
   notes: string | null;
-  items: { ingredient_id: number; ingredient_name: string; grams: number; portion_text: string | null }[];
+  items: {
+    ingredient_id: number;
+    ingredient_name: string;
+    grams: number;
+    portion_text: string | null;
+  }[];
   nutrition: BreakdownNutrient[];
 };
 
@@ -70,7 +96,16 @@ type DayData = {
   nutrients: DayNutrient[];
 };
 
-const TREND_SLUGS = ["protein", "fat", "carbohydrate", "fiber", "iron", "vitamin_c", "calcium", "potassium"];
+const TREND_SLUGS = [
+  "protein",
+  "fat",
+  "carbohydrate",
+  "fiber",
+  "iron",
+  "vitamin_c",
+  "calcium",
+  "potassium",
+];
 
 const CELL_W = 22;
 const LEFT_PAD = 30;
@@ -87,9 +122,29 @@ const TREND_COLORS: Record<string, string> = {
   potassium: "oklch(0.55 0.1 160)",
 };
 
+const STAR_SLUGS = ["carbohydrate", "energy", "fiber", "protein", "fat"];
+const DAILY_PAGE_SIZE = 10;
+
+function countStars(nutrients: BreakdownNutrient[]): number {
+  return STAR_SLUGS.filter((slug) => {
+    const n = nutrients.find((x) => x.slug === slug);
+    return n?.pct != null && n.pct >= 100;
+  }).length;
+}
+
 function shortDate(iso: string): string {
   const d = new Date(iso + "T00:00:00");
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function longDate(iso: string): string {
+  const d = new Date(iso + "T00:00:00");
+  return d.toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
 }
 
 function aggregateDayNutrition(meals: MealWithData[]): BreakdownNutrient[] {
@@ -98,7 +153,8 @@ function aggregateDayNutrition(meals: MealWithData[]): BreakdownNutrient[] {
     for (const n of m.nutrition) {
       const existing = map.get(n.slug);
       if (existing) {
-        existing.amount = Math.round((existing.amount + n.amount) * 1000) / 1000;
+        existing.amount =
+          Math.round((existing.amount + n.amount) * 1000) / 1000;
       } else {
         map.set(n.slug, { ...n });
       }
@@ -138,8 +194,13 @@ function EntriesList({
         <div key={m.id} className="meal-subcard">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
             <div className="min-w-0 flex-1">
-              <strong className="break-words" style={{ fontSize: "0.95rem" }}>{m.description}</strong>
-              <span className="muted block" style={{ fontSize: "0.78rem", marginTop: 2 }}>
+              <strong className="break-words" style={{ fontSize: "0.95rem" }}>
+                {m.description}
+              </strong>
+              <span
+                className="muted block"
+                style={{ fontSize: "0.78rem", marginTop: 2 }}
+              >
                 <RelativeTime isoTime={m.eaten_at} timezone={timezone} />
               </span>
             </div>
@@ -152,7 +213,11 @@ function EntriesList({
               />
             </div>
           </div>
-          {m.notes && <p className="muted" style={{ marginTop: 4, fontSize: "0.85rem" }}>{m.notes}</p>}
+          {m.notes && (
+            <p className="muted" style={{ marginTop: 4, fontSize: "0.85rem" }}>
+              {m.notes}
+            </p>
+          )}
           {m.nutrition.length > 0 && (
             <div style={{ marginTop: 6 }}>
               <NutritionBreakdown
@@ -166,7 +231,10 @@ function EntriesList({
           )}
           {m.items.length > 0 && (
             <details style={{ marginTop: 6 }}>
-              <summary className="muted" style={{ cursor: "pointer", fontSize: "0.82rem" }}>
+              <summary
+                className="muted"
+                style={{ cursor: "pointer", fontSize: "0.82rem" }}
+              >
                 {m.items.length} ingredient{m.items.length === 1 ? "" : "s"}
               </summary>
               <ul style={{ marginTop: 4, paddingLeft: 20 }}>
@@ -213,7 +281,9 @@ function CalendarHeatmap({
   const dayMap = useMemo(() => {
     const m = new Map<string, { calories: number; meals: number }>();
     for (const d of days) {
-      const cal = Math.round(d.nutrients.find((n) => n.slug === "energy")?.amount ?? 0);
+      const cal = Math.round(
+        d.nutrients.find((n) => n.slug === "energy")?.amount ?? 0,
+      );
       m.set(d.date, { calories: cal, meals: d.meals });
     }
     return m;
@@ -223,7 +293,15 @@ function CalendarHeatmap({
   // NOT a timestamp — this keeps all 7 days in a week at the exact same x,
   // producing a perfect grid with no staircase). y = day of week (0=Mon..6=Sun).
   const allDays = useMemo(() => {
-    const result: { date: string; x: number; y: number; v: number; calories: number; meals: number; weekStart: string }[] = [];
+    const result: {
+      date: string;
+      x: number;
+      y: number;
+      v: number;
+      calories: number;
+      meals: number;
+      weekStart: string;
+    }[] = [];
     const start = new Date(startDate + "T12:00:00Z");
     const end = new Date(endDate + "T12:00:00Z");
     let weekNum = 0;
@@ -243,7 +321,15 @@ function CalendarHeatmap({
         weekNum++;
         lastWeekStart = mondayStr;
       }
-      result.push({ date: dateStr, x: weekNum, y, v: cal, calories: cal, meals: info?.meals ?? 0, weekStart: mondayStr });
+      result.push({
+        date: dateStr,
+        x: weekNum,
+        y,
+        v: cal,
+        calories: cal,
+        meals: info?.meals ?? 0,
+        weekStart: mondayStr,
+      });
     }
     return result;
   }, [startDate, endDate, dayMap]);
@@ -253,35 +339,37 @@ function CalendarHeatmap({
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const data: any = {
-    datasets: [{
-      label: "Calories",
-      data: allDays,
-      backgroundColor: (ctx: { raw: { calories: number } }) => {
-        const cal = ctx.raw.calories;
-        if (cal === 0) return "oklch(0.92 0.003 100)";
-        const intensity = cal / maxCal;
-        const l = 0.85 - intensity * 0.4;
-        const c = 0.05 + intensity * 0.15;
-        return `oklch(${l} ${c} 145)`;
+    datasets: [
+      {
+        label: "Calories",
+        data: allDays,
+        backgroundColor: (ctx: { raw: { calories: number } }) => {
+          const cal = ctx.raw.calories;
+          if (cal === 0) return "oklch(0.92 0.003 100)";
+          const intensity = cal / maxCal;
+          const l = 0.85 - intensity * 0.4;
+          const c = 0.05 + intensity * 0.15;
+          return `oklch(${l} ${c} 145)`;
+        },
+        borderColor: (ctx: { raw: { date: string } }) =>
+          ctx.raw.date === selectedDate ? "#000" : "transparent",
+        borderWidth: (ctx: { raw: { date: string } }) =>
+          ctx.raw.date === selectedDate ? 2 : 0,
+        borderRadius: 3,
+        anchorX: "center",
+        anchorY: "center",
+        width: (ctx: { chart: { chartArea?: { width: number } } }) => {
+          const ca = ctx.chart.chartArea;
+          if (!ca) return 18;
+          return Math.max(10, ca.width / numWeeks - 4);
+        },
+        height: (ctx: { chart: { chartArea?: { height: number } } }) => {
+          const ca = ctx.chart.chartArea;
+          if (!ca) return 18;
+          return Math.max(10, ca.height / 7 - 6);
+        },
       },
-      borderColor: (ctx: { raw: { date: string } }) =>
-        ctx.raw.date === selectedDate ? "#000" : "transparent",
-      borderWidth: (ctx: { raw: { date: string } }) =>
-        ctx.raw.date === selectedDate ? 2 : 0,
-      borderRadius: 3,
-      anchorX: "center",
-      anchorY: "center",
-      width: (ctx: { chart: { chartArea?: { width: number } } }) => {
-        const ca = ctx.chart.chartArea;
-        if (!ca) return 18;
-        return Math.max(10, (ca.width / numWeeks) - 4);
-      },
-      height: (ctx: { chart: { chartArea?: { height: number } } }) => {
-        const ca = ctx.chart.chartArea;
-        if (!ca) return 18;
-        return Math.max(10, (ca.height / 7) - 6);
-      },
-    }],
+    ],
   };
 
   // Build a map of weekNum -> month label (for the first week of each month)
@@ -291,7 +379,13 @@ function CalendarHeatmap({
     for (const d of allDays) {
       const month = new Date(d.date + "T12:00:00Z").getUTCMonth();
       if (month !== lastMonth) {
-        m.set(d.x, new Date(d.date + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", timeZone: "UTC" }));
+        m.set(
+          d.x,
+          new Date(d.date + "T12:00:00Z").toLocaleDateString("en-US", {
+            month: "short",
+            timeZone: "UTC",
+          }),
+        );
         lastMonth = month;
       }
     }
@@ -311,7 +405,8 @@ function CalendarHeatmap({
         grid: { display: false },
         ticks: {
           stepSize: 1,
-          callback: (value: number) => weekMonthLabels.get(Math.round(value)) ?? "",
+          callback: (value: number) =>
+            weekMonthLabels.get(Math.round(value)) ?? "",
           color: "var(--muted)",
           font: { size: 10 },
           maxRotation: 0,
@@ -365,11 +460,21 @@ function CalendarHeatmap({
       const canvas = el.querySelector("canvas");
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      const fakeEvent = { x: e.clientX - rect.left, y: e.clientY - rect.top, native: e };
-      const elements = chart.getElementsAtEventForMode(fakeEvent, "nearest", { intersect: true }, false);
+      const fakeEvent = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        native: e,
+      };
+      const elements = chart.getElementsAtEventForMode(
+        fakeEvent,
+        "nearest",
+        { intersect: true },
+        false,
+      );
       if (elements.length > 0) {
         const el0 = elements[0];
-        const point = chart.data?.datasets?.[el0.datasetIndex]?.data?.[el0.index];
+        const point =
+          chart.data?.datasets?.[el0.datasetIndex]?.data?.[el0.index];
         if (point?.date) onSelect(point.date);
       }
     }
@@ -378,10 +483,22 @@ function CalendarHeatmap({
       const chart = chartRef.current;
       const canvas = el.querySelector("canvas");
       if (!canvas) return;
-      if (!chart) { canvas.style.cursor = "pointer"; return; }
+      if (!chart) {
+        canvas.style.cursor = "pointer";
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
-      const fakeEvent = { x: e.clientX - rect.left, y: e.clientY - rect.top, native: e };
-      const elements = chart.getElementsAtEventForMode(fakeEvent, "nearest", { intersect: true }, false);
+      const fakeEvent = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        native: e,
+      };
+      const elements = chart.getElementsAtEventForMode(
+        fakeEvent,
+        "nearest",
+        { intersect: true },
+        false,
+      );
       canvas.style.cursor = elements.length > 0 ? "pointer" : "default";
     }
 
@@ -401,7 +518,8 @@ function CalendarHeatmap({
       const sel = new Date(selectedDate + "T12:00:00Z");
       const start = new Date(startDate + "T12:00:00Z");
       const end = new Date(endDate + "T12:00:00Z");
-      const ratio = (sel.getTime() - start.getTime()) / (end.getTime() - start.getTime());
+      const ratio =
+        (sel.getTime() - start.getTime()) / (end.getTime() - start.getTime());
       const innerDiv = el.querySelector("div") as HTMLDivElement | null;
       const totalWidth = innerDiv?.scrollWidth ?? el.scrollWidth;
       el.scrollLeft = Math.max(0, ratio * totalWidth - el.clientWidth / 2);
@@ -412,9 +530,19 @@ function CalendarHeatmap({
   const minWidth = numWeeks * 22 + 40;
 
   return (
-    <div ref={scrollRef} style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", height: 200 }}>
+    <div
+      ref={scrollRef}
+      style={{
+        overflowX: "auto",
+        WebkitOverflowScrolling: "touch",
+        height: 200,
+      }}
+    >
       <div style={{ minWidth, height: "100%" }}>
-        <div style={{ height: "100%", position: "relative" }} ref={chartWrapperRef}>
+        <div
+          style={{ height: "100%", position: "relative" }}
+          ref={chartWrapperRef}
+        >
           <Chart ref={chartRef} type="matrix" data={data} options={options} />
         </div>
       </div>
@@ -422,23 +550,35 @@ function CalendarHeatmap({
   );
 }
 
-
 // ---- Trend charts ----
 
 function TrendCharts({ days }: { days: DayData[] }) {
   // Macros stacked bar
   const macroLabels = days.map((d) => shortDate(d.date));
-  const macroBySlug = (slug: string) => days.map((d) => {
-    const n = d.nutrients.find((nn) => nn.slug === slug);
-    return Math.round((n?.amount ?? 0) * 10) / 10;
-  });
+  const macroBySlug = (slug: string) =>
+    days.map((d) => {
+      const n = d.nutrients.find((nn) => nn.slug === slug);
+      return Math.round((n?.amount ?? 0) * 10) / 10;
+    });
 
   const macroData = {
     labels: macroLabels,
     datasets: [
-      { label: "Protein", data: macroBySlug("protein"), backgroundColor: "oklch(0.55 0.18 145)" },
-      { label: "Fat", data: macroBySlug("fat"), backgroundColor: "oklch(0.7 0.15 65)" },
-      { label: "Carbs", data: macroBySlug("carbohydrate"), backgroundColor: "oklch(0.6 0.15 250)" },
+      {
+        label: "Protein",
+        data: macroBySlug("protein"),
+        backgroundColor: "oklch(0.55 0.18 145)",
+      },
+      {
+        label: "Fat",
+        data: macroBySlug("fat"),
+        backgroundColor: "oklch(0.7 0.15 65)",
+      },
+      {
+        label: "Carbs",
+        data: macroBySlug("carbohydrate"),
+        backgroundColor: "oklch(0.6 0.15 250)",
+      },
     ],
   };
 
@@ -446,18 +586,27 @@ function TrendCharts({ days }: { days: DayData[] }) {
     responsive: true,
     maintainAspectRatio: false,
     scales: {
-      x: { stacked: true, grid: { display: false }, ticks: { font: { size: 11 } } },
-      y: { stacked: true, grid: { display: false }, ticks: { font: { size: 11 } } },
+      x: {
+        stacked: true,
+        grid: { display: false },
+        ticks: { font: { size: 11 } },
+      },
+      y: {
+        stacked: true,
+        grid: { display: false },
+        ticks: { font: { size: 11 } },
+      },
     },
     plugins: { legend: { labels: { font: { size: 11 } } } },
   };
 
   // % RDI line chart
   const trendLabels = days.map((d) => shortDate(d.date));
-  const trendBySlug = (slug: string) => days.map((d) => {
-    const n = d.nutrients.find((nn) => nn.slug === slug);
-    return n?.pct != null ? Math.round(n.pct) : 0;
-  });
+  const trendBySlug = (slug: string) =>
+    days.map((d) => {
+      const n = d.nutrients.find((nn) => nn.slug === slug);
+      return n?.pct != null ? Math.round(n.pct) : 0;
+    });
 
   const trendData = {
     labels: trendLabels,
@@ -476,36 +625,49 @@ function TrendCharts({ days }: { days: DayData[] }) {
     maintainAspectRatio: false,
     scales: {
       x: { grid: { display: false }, ticks: { font: { size: 11 } } },
-      y: { grid: { color: "oklch(0.92 0.005 100)" }, ticks: { font: { size: 11 } } },
+      y: {
+        grid: { color: "oklch(0.92 0.005 100)" },
+        ticks: { font: { size: 11 } },
+      },
     },
     plugins: { legend: { display: false } },
   };
 
   // Radar — avg % RDI
-  const radarSums = new Map<string, { name: string; totalPct: number; count: number }>();
+  const radarSums = new Map<
+    string,
+    { name: string; totalPct: number; count: number }
+  >();
   for (const d of days) {
     for (const n of d.nutrients) {
       if (n.pct == null) continue;
       const cur = radarSums.get(n.slug);
-      if (cur) { cur.totalPct += n.pct; cur.count++; }
-      else radarSums.set(n.slug, { name: n.name, totalPct: n.pct, count: 1 });
+      if (cur) {
+        cur.totalPct += n.pct;
+        cur.count++;
+      } else radarSums.set(n.slug, { name: n.name, totalPct: n.pct, count: 1 });
     }
   }
   const radarItems = [...radarSums.values()]
-    .map((s) => ({ nutrient: s.name, avgPct: Math.round(s.totalPct / s.count) }))
+    .map((s) => ({
+      nutrient: s.name,
+      avgPct: Math.round(s.totalPct / s.count),
+    }))
     .sort((a, b) => a.avgPct - b.avgPct)
     .slice(0, 12);
 
   const radarData = {
     labels: radarItems.map((r) => r.nutrient),
-    datasets: [{
-      label: "Avg % RDI",
-      data: radarItems.map((r) => r.avgPct),
-      borderColor: "oklch(0.55 0.18 145)",
-      backgroundColor: "oklch(0.55 0.18 145 / 0.25)",
-      borderWidth: 1.5,
-    },
-  ]};
+    datasets: [
+      {
+        label: "Avg % RDI",
+        data: radarItems.map((r) => r.avgPct),
+        borderColor: "oklch(0.55 0.18 145)",
+        backgroundColor: "oklch(0.55 0.18 145 / 0.25)",
+        borderWidth: 1.5,
+      },
+    ],
+  };
 
   const radarOptions = {
     responsive: true,
@@ -526,17 +688,270 @@ function TrendCharts({ days }: { days: DayData[] }) {
   return (
     <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
       <div>
-        <h3 style={{ fontSize: "0.85rem", marginBottom: 8, color: "var(--muted)" }}>Macros per day (g)</h3>
-        <div style={{ height: 200 }}><Chart type="bar" data={macroData} options={macroOptions} /></div>
+        <h3
+          style={{
+            fontSize: "0.85rem",
+            marginBottom: 8,
+            color: "var(--muted)",
+          }}
+        >
+          Macros per day (g)
+        </h3>
+        <div style={{ height: 200 }}>
+          <Chart type="bar" data={macroData} options={macroOptions} />
+        </div>
       </div>
       <div>
-        <h3 style={{ fontSize: "0.85rem", marginBottom: 8, color: "var(--muted)" }}>% RDI trends</h3>
-        <div style={{ height: 200 }}><Chart type="line" data={trendData} options={trendOptions} /></div>
+        <h3
+          style={{
+            fontSize: "0.85rem",
+            marginBottom: 8,
+            color: "var(--muted)",
+          }}
+        >
+          % RDI trends
+        </h3>
+        <div style={{ height: 200 }}>
+          <Chart type="line" data={trendData} options={trendOptions} />
+        </div>
       </div>
       <div>
-        <h3 style={{ fontSize: "0.85rem", marginBottom: 8, color: "var(--muted)" }}>Avg % RDI coverage</h3>
-        <div style={{ height: 240 }}><Chart type="radar" data={radarData} options={radarOptions} /></div>
+        <h3
+          style={{
+            fontSize: "0.85rem",
+            marginBottom: 8,
+            color: "var(--muted)",
+          }}
+        >
+          Avg % RDI coverage
+        </h3>
+        <div style={{ height: 240 }}>
+          <Chart type="radar" data={radarData} options={radarOptions} />
+        </div>
       </div>
+    </div>
+  );
+}
+
+// ---- Daily list (paginated day cards) ----
+
+function DayDetail({
+  date,
+  meals,
+  nutrition,
+  nutrientMeta,
+  metaMap,
+  weightKg,
+  tdeeKcal,
+  timezone,
+}: {
+  date: string;
+  meals: MealWithData[];
+  nutrition: BreakdownNutrient[];
+  nutrientMeta: Map<string, { description?: string | null }>;
+  metaMap: Map<string, { description?: string | null }>;
+  weightKg?: number;
+  tdeeKcal?: number;
+  timezone: string;
+}) {
+  const stars = countStars(nutrition);
+  const kcal = Math.round(
+    nutrition.find((n) => n.slug === "energy")?.amount ?? 0,
+  );
+
+  return (
+    <>
+      <DialogTitle>{longDate(date)}</DialogTitle>
+      <DialogDescription asChild>
+        <div className="flex items-center gap-3" style={{ marginTop: -4 }}>
+          <span>
+            {meals.length} entr{meals.length === 1 ? "y" : "ies"} · {kcal} kcal
+          </span>
+          <span className="flex gap-1">
+            {Array.from({ length: 5 }, (_, i) => (
+              <Star
+                key={i}
+                className="h-4 w-4"
+                fill={i < stars ? "oklch(0.82 0.17 85)" : "none"}
+                strokeWidth={1.5}
+                style={{
+                  color: i < stars ? "oklch(0.82 0.17 85)" : "var(--border)",
+                }}
+              />
+            ))}
+          </span>
+        </div>
+      </DialogDescription>
+
+      <NutritionBreakdown
+        nutrients={nutrition}
+        nutrientMeta={metaMap}
+        weightKg={weightKg}
+        tdeeKcal={tdeeKcal}
+        emptyMessage="No nutrition data for this day."
+      />
+
+      <div style={{ marginTop: 8 }}>
+        <h3
+          style={{
+            fontSize: "1rem",
+            color: "var(--muted)",
+            marginBottom: "0.75rem",
+          }}
+        >
+          {meals.length} entr{meals.length === 1 ? "y" : "ies"} on{" "}
+          {shortDate(date)}
+        </h3>
+        <EntriesList
+          meals={meals}
+          nutrientMeta={nutrientMeta}
+          weightKg={weightKg}
+          tdeeKcal={tdeeKcal}
+          timezone={timezone}
+        />
+      </div>
+    </>
+  );
+}
+
+function DailyList({
+  meals,
+  nutrientMeta,
+  metaMap,
+  weightKg,
+  tdeeKcal,
+  timezone,
+}: {
+  meals: MealWithData[];
+  nutrientMeta: Map<string, { description?: string | null }>;
+  metaMap: Map<string, { description?: string | null }>;
+  weightKg?: number;
+  tdeeKcal?: number;
+  timezone: string;
+}) {
+  const [page, setPage] = useState(0);
+  const [detailDate, setDetailDate] = useState<string | null>(null);
+
+  const days = useMemo(() => {
+    const byDate = new Map<string, MealWithData[]>();
+    for (const m of meals) {
+      const d = dateInTimezone(new Date(m.eaten_at), timezone);
+      const arr = byDate.get(d);
+      if (arr) arr.push(m);
+      else byDate.set(d, [m]);
+    }
+    return [...byDate.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [meals, timezone]);
+
+  const totalPages = Math.ceil(days.length / DAILY_PAGE_SIZE);
+  const pageDays = days.slice(
+    page * DAILY_PAGE_SIZE,
+    (page + 1) * DAILY_PAGE_SIZE,
+  );
+  const detailMeals = detailDate
+    ? days.find(([d]) => d === detailDate)?.[1]
+    : undefined;
+
+  if (days.length === 0) {
+    return <p className="muted">No logged days yet.</p>;
+  }
+
+  return (
+    <div>
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+        {pageDays.map(([date, dayMeals]) => {
+          const nutrition = aggregateDayNutrition(dayMeals);
+          const stars = countStars(nutrition);
+          const kcal = Math.round(
+            nutrition.find((n) => n.slug === "energy")?.amount ?? 0,
+          );
+
+          return (
+            <button
+              key={date}
+              type="button"
+              className="meal-subcard"
+              style={{ cursor: "pointer", textAlign: "left", width: "100%" }}
+              onClick={() => setDetailDate(date)}
+            >
+              <div className="flex items-baseline gap-2">
+                <strong style={{ fontSize: "0.95rem" }}>
+                  {shortDate(date)}
+                </strong>
+                <span style={{ fontSize: "0.85rem" }}>{kcal} kcal</span>
+              </div>
+              <span className="flex gap-1" style={{ marginTop: 4 }}>
+                {Array.from({ length: 5 }, (_, i) => (
+                  <Star
+                    key={i}
+                    className="h-4 w-4"
+                    fill={i < stars ? "oklch(0.82 0.17 85)" : "none"}
+                    strokeWidth={1.5}
+                    style={{
+                      color:
+                        i < stars ? "oklch(0.82 0.17 85)" : "var(--border)",
+                    }}
+                  />
+                ))}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {totalPages > 1 && (
+        <div
+          style={{
+            display: "flex",
+            gap: 8,
+            justifyContent: "center",
+            marginTop: 16,
+            alignItems: "center",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            disabled={page === 0}
+            style={{ fontSize: "0.85rem" }}
+          >
+            ← Newer
+          </button>
+          <span className="muted" style={{ fontSize: "0.82rem" }}>
+            {page + 1} / {totalPages}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            disabled={page >= totalPages - 1}
+            style={{ fontSize: "0.85rem" }}
+          >
+            Older →
+          </button>
+        </div>
+      )}
+
+      <Dialog
+        open={detailDate !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailDate(null);
+        }}
+      >
+        <DialogContent>
+          {detailDate && detailMeals && (
+            <DayDetail
+              date={detailDate}
+              meals={detailMeals}
+              nutrition={aggregateDayNutrition(detailMeals)}
+              nutrientMeta={nutrientMeta}
+              metaMap={metaMap}
+              weightKg={weightKg}
+              tdeeKcal={tdeeKcal}
+              timezone={timezone}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -571,12 +986,15 @@ export function HistoryCharts({
   );
 
   const todayStr = todayInTimezone(tz);
-  const [view, setView] = useState<"daily" | "trends">("daily");
+  const [view, setView] = useState<"heatmap" | "daily" | "trends">("daily");
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [trendRange, setTrendRange] = useState<"7" | "30">("7");
 
   const dayMeals = useMemo(
-    () => meals.filter((m) => dateInTimezone(new Date(m.eaten_at), tz) === selectedDate),
+    () =>
+      meals.filter(
+        (m) => dateInTimezone(new Date(m.eaten_at), tz) === selectedDate,
+      ),
     [meals, selectedDate, tz],
   );
 
@@ -591,8 +1009,15 @@ export function HistoryCharts({
   }, [heatmapDays, trendRange]);
 
   const viewButtons = (
-    <div style={{ display: "flex", gap: 0, marginBottom: 16, borderBottom: "1px solid var(--border)" }}>
-      {(["daily", "trends"] as const).map((v) => (
+    <div
+      style={{
+        display: "flex",
+        gap: 0,
+        marginBottom: 16,
+        borderBottom: "1px solid var(--border)",
+      }}
+    >
+      {(["daily", "heatmap", "trends"] as const).map((v) => (
         <button
           key={v}
           type="button"
@@ -600,14 +1025,15 @@ export function HistoryCharts({
           style={{
             padding: "8px 16px",
             border: "none",
-            borderBottom: view === v ? "2px solid var(--primary)" : "2px solid transparent",
+            borderBottom:
+              view === v ? "2px solid var(--primary)" : "2px solid transparent",
             background: "none",
             borderRadius: 0,
             fontWeight: view === v ? 600 : 400,
             color: view === v ? "var(--foreground)" : "var(--muted)",
           }}
         >
-          {v === "daily" ? "Daily" : "Trends"}
+          {v === "heatmap" ? "Heatmap" : v === "daily" ? "Daily" : "Trends"}
         </button>
       ))}
     </div>
@@ -623,13 +1049,37 @@ export function HistoryCharts({
               key={r}
               type="button"
               onClick={() => setTrendRange(r)}
-              style={trendRange === r ? { background: "var(--primary)", color: "var(--primary-foreground)", borderColor: "var(--primary)" } : {}}
+              style={
+                trendRange === r
+                  ? {
+                      background: "var(--primary)",
+                      color: "var(--primary-foreground)",
+                      borderColor: "var(--primary)",
+                    }
+                  : {}
+              }
             >
               {r} days
             </button>
           ))}
         </div>
         <TrendCharts days={trendDays} />
+      </div>
+    );
+  }
+
+  if (view === "daily") {
+    return (
+      <div>
+        {viewButtons}
+        <DailyList
+          meals={meals}
+          nutrientMeta={nutrientMeta}
+          metaMap={metaMap}
+          weightKg={weightKg}
+          tdeeKcal={tdeeKcal}
+          timezone={tz}
+        />
       </div>
     );
   }
@@ -675,8 +1125,15 @@ export function HistoryCharts({
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <h3 style={{ fontSize: "1rem", color: "var(--muted)", marginBottom: "0.75rem" }}>
-          {dayMeals.length} entr{dayMeals.length === 1 ? "y" : "ies"} on {shortDate(selectedDate)}
+        <h3
+          style={{
+            fontSize: "1rem",
+            color: "var(--muted)",
+            marginBottom: "0.75rem",
+          }}
+        >
+          {dayMeals.length} entr{dayMeals.length === 1 ? "y" : "ies"} on{" "}
+          {shortDate(selectedDate)}
         </h3>
         <EntriesList
           meals={dayMeals}

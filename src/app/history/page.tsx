@@ -58,9 +58,6 @@ export default async function HistoryPage() {
       <BackLink href="/" label="Home" />
       <section className="card">
         <h1>Consumption history</h1>
-        <p className="muted">
-          {meals.length} entr{meals.length === 1 ? "y" : "ies"} shown.
-        </p>
       </section>
 
       <section className="card" style={{ marginTop: "1.25rem" }}>
