@@ -69,11 +69,14 @@ async function buildSystemPrompt(
     `Height: ${prefs.height_cm}cm${prefs.height_cm_set ? "" : " (default — not set by user)"}.`,
   );
   prefLines.push(
-    `Activity level: ${prefs.activity_level}${prefs.activity_level_set ? "" : " (default — not set by user)"}.`,
+    `Lifestyle activity: ${prefs.lifestyle_activity}${prefs.lifestyle_activity_set ? "" : " (default — not set by user)"}.`,
+  );
+  prefLines.push(
+    `Exercise: ${prefs.exercise_hours_per_week}h/wk at ${prefs.exercise_intensity} intensity${prefs.exercise_hours_per_week_set ? "" : " (default — not set by user)"}.`,
   );
   if (prefs.gender) prefLines.push(`Gender: ${prefs.gender}`);
   prefLines.push(
-    `Estimated daily energy need (TDEE): ~${estimateTdee(prefs)} kcal — computed from the above (Mifflin-St Jeor × activity). Drives the "energy" RDI and the carb/fat/protein AMDR targets. Encourage the user to set weight/age/height/gender/activity_level via set_user_preferences for an accurate number instead of the defaults.`,
+    `Estimated daily energy need (TDEE): ~${estimateTdee(prefs)} kcal — computed from the above (Mifflin-St Jeor BMR × lifestyle multiplier + MET-based exercise calories). Drives the "energy" RDI and the carb/fat/protein AMDR targets. Encourage the user to set weight/age/height/gender/lifestyle_activity/exercise_hours_per_week/exercise_intensity via set_user_preferences for an accurate number instead of the defaults.`,
   );
 
   // gaps.has_rdi only reflects nutrients actually eaten *today* — on a

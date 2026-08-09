@@ -17,6 +17,8 @@ const VALID_DIETS = [
 
 const VALID_GENDERS = ["male", "female", "other"];
 const VALID_ACTIVITY_LEVELS = ["sedentary", "light", "moderate", "active", "very_active"];
+const VALID_LIFESTYLE_LEVELS = ["sedentary", "light", "moderate", "active"];
+const VALID_EXERCISE_INTENSITIES = ["light", "moderate", "intense"];
 
 export async function GET() {
   try {
@@ -42,6 +44,9 @@ export async function PUT(req: Request) {
           age?: unknown;
           height_cm?: unknown;
           activity_level?: unknown;
+          lifestyle_activity?: unknown;
+          exercise_hours_per_week?: unknown;
+          exercise_intensity?: unknown;
           timezone?: unknown;
           provider_tags?: unknown;
         }
@@ -103,6 +108,33 @@ export async function PUT(req: Request) {
         patch.activity_level = body.activity_level;
       } else {
         return apiError(400, "invalid_activity_level", `activity_level must be one of: ${VALID_ACTIVITY_LEVELS.join(", ")}, or null to clear`);
+      }
+    }
+    if (body?.lifestyle_activity !== undefined) {
+      if (body.lifestyle_activity === null) {
+        patch.lifestyle_activity = null;
+      } else if (typeof body.lifestyle_activity === "string" && VALID_LIFESTYLE_LEVELS.includes(body.lifestyle_activity)) {
+        patch.lifestyle_activity = body.lifestyle_activity;
+      } else {
+        return apiError(400, "invalid_lifestyle_activity", `lifestyle_activity must be one of: ${VALID_LIFESTYLE_LEVELS.join(", ")}, or null to clear`);
+      }
+    }
+    if (body?.exercise_hours_per_week !== undefined) {
+      if (body.exercise_hours_per_week === null) {
+        patch.exercise_hours_per_week = null;
+      } else if (typeof body.exercise_hours_per_week === "number" && body.exercise_hours_per_week >= 0 && body.exercise_hours_per_week < 40) {
+        patch.exercise_hours_per_week = body.exercise_hours_per_week;
+      } else {
+        return apiError(400, "invalid_exercise_hours", "exercise_hours_per_week must be a number between 0 and 40, or null to clear");
+      }
+    }
+    if (body?.exercise_intensity !== undefined) {
+      if (body.exercise_intensity === null) {
+        patch.exercise_intensity = null;
+      } else if (typeof body.exercise_intensity === "string" && VALID_EXERCISE_INTENSITIES.includes(body.exercise_intensity)) {
+        patch.exercise_intensity = body.exercise_intensity;
+      } else {
+        return apiError(400, "invalid_exercise_intensity", `exercise_intensity must be one of: ${VALID_EXERCISE_INTENSITIES.join(", ")}, or null to clear`);
       }
     }
     if (body?.timezone !== undefined) {

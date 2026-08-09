@@ -5,25 +5,64 @@ import { DEFAULT_TIMEZONE, isValidTimezone } from "@/lib/time";
 // roughly the global average adult body weight (WHO), used only to scale
 // g/kg-bodyweight RDIs (e.g. protein) until the user sets their own weight.
 export const DEFAULT_WEIGHT_KG = 70;
-// 30y / 170cm / moderate activity — unremarkable, roughly-global-average
-// adult defaults, used only to estimate a TDEE (for calorie & AMDR-based
-// macro targets) until the user fills in their own numbers. Never
-// presented as "your" number without the *_set flag caveat in the UI.
+// 30y / 170cm — unremarkable, roughly-global-average adult defaults, used
+// only to estimate a TDEE (for calorie & AMDR-based macro targets) until
+// the user fills in their own numbers. Never presented as "your" number
+// without the *_set flag caveat in the UI.
 export const DEFAULT_AGE = 30;
 export const DEFAULT_HEIGHT_CM = 170;
-export const DEFAULT_ACTIVITY_LEVEL: ActivityLevel = "moderate";
 
 export type Gender = "male" | "female" | "other";
 
-export type ActivityLevel = "sedentary" | "light" | "moderate" | "active" | "very_active";
+// Daily non-exercise lifestyle activity — describes job + daily movement,
+// NOT structured workouts. Structured exercise is captured separately via
+// exercise_hours_per_week + exercise_intensity (see below).
+export type LifestyleLevel = "sedentary" | "light" | "moderate" | "active";
 
-// Standard TDEE activity multipliers (Harris-Benedict/Mifflin convention).
+// Lifestyle multipliers cover BMR scaling for NEAT + thermic effect of food
+// + incidental daily movement (walking to work, chores, fidgeting). They do
+// NOT include structured exercise — that's added on top via the MET formula
+// in estimateTdee(). Values are slightly lower than the old combined
+// activity multipliers (1.2/1.375/1.55/1.725/1.9) because those baked
+// exercise into the bin. Source: tdeecalculator.org activity guide 2026.
+export const LIFESTYLE_MULTIPLIERS: Record<LifestyleLevel, number> = {
+  sedentary: 1.2, // desk job, minimal walking, <5k steps
+  light: 1.3, // some walking, 5-7k steps, no structured exercise
+  moderate: 1.4, // on feet part of day, 8-10k steps
+  active: 1.5, // physical job or very active daily life, 10k+ steps
+};
+
+// Structured exercise intensity — used to look up a MET (Metabolic
+// Equivalent of Task) value for the calorie cost of workouts. MET values
+// are from the 2024 Adult Compendium of Physical Activities (codes noted
+// below). The MET formula: kcal = MET × weight_kg × hours.
+export type ExerciseIntensity = "light" | "moderate" | "intense";
+
+// 2024 Adult Compendium MET values for resistance/strength training.
+// Source: pacompendium.com / calorique.io 2024 Compendium guide.
+//   light:    3.5 MET (code 02054 — resistance training, 8-15 reps, full rest)
+//   moderate: 5.0 MET (code 02052 — squats/deadlifts, explosive effort)
+//   intense:  6.0 MET (code 02050 — vigorous lifting, to failure, bodybuilding)
+export const EXERCISE_METS: Record<ExerciseIntensity, number> = {
+  light: 3.5,
+  moderate: 5.0,
+  intense: 6.0,
+};
+
+export const DEFAULT_LIFESTYLE: LifestyleLevel = "sedentary";
+export const DEFAULT_EXERCISE_HOURS = 0;
+export const DEFAULT_EXERCISE_INTENSITY: ExerciseIntensity = "light";
+
+// Legacy activity level — kept for backward compat. Old installs may still
+// have this column. Migration backfills the new fields from it. No longer
+// used in estimateTdee() — the new lifestyle + exercise fields replace it.
+export type ActivityLevel = "sedentary" | "light" | "moderate" | "active" | "very_active";
 export const ACTIVITY_MULTIPLIERS: Record<ActivityLevel, number> = {
-  sedentary: 1.2, // little/no exercise
-  light: 1.375, // light exercise 1-3 days/week
-  moderate: 1.55, // moderate exercise 3-5 days/week
-  active: 1.725, // hard exercise 6-7 days/week
-  very_active: 1.9, // physical job or twice-daily training
+  sedentary: 1.2,
+  light: 1.375,
+  moderate: 1.55,
+  active: 1.725,
+  very_active: 1.9,
 };
 
 export type UserPreferences = {
@@ -33,17 +72,25 @@ export type UserPreferences = {
   disliked_ingredients: string | null;
   notes: string | null;
   gender: Gender | null;
-  weight_kg: number; // always resolved — falls back to DEFAULT_WEIGHT_KG
-  weight_kg_set: boolean; // true if the user actually set it
-  age: number; // always resolved — falls back to DEFAULT_AGE
+  weight_kg: number;
+  weight_kg_set: boolean;
+  age: number;
   age_set: boolean;
-  height_cm: number; // always resolved — falls back to DEFAULT_HEIGHT_CM
+  height_cm: number;
   height_cm_set: boolean;
-  activity_level: ActivityLevel; // always resolved — falls back to DEFAULT_ACTIVITY_LEVEL
+  lifestyle_activity: LifestyleLevel;
+  lifestyle_activity_set: boolean;
+  exercise_hours_per_week: number;
+  exercise_hours_per_week_set: boolean;
+  exercise_intensity: ExerciseIntensity;
+  exercise_intensity_set: boolean;
+  // Legacy field — still stored, no longer used for TDEE. Kept so the
+  // migration can read it and the agent doesn't error on old data.
+  activity_level: ActivityLevel;
   activity_level_set: boolean;
-  timezone: string; // always resolved — falls back to "UTC"
+  timezone: string;
   timezone_set: boolean;
-  provider_tags: string[] | null; // OpenRouter provider tags the user allows; null = no pinning
+  provider_tags: string[] | null;
 };
 
 type PreferencesRow = {
@@ -57,10 +104,15 @@ type PreferencesRow = {
   age: number | null;
   height_cm: number | null;
   activity_level: string | null;
+  lifestyle_activity: string | null;
+  exercise_hours_per_week: number | null;
+  exercise_intensity: string | null;
   timezone: string | null;
   provider_tags: string | null;
 };
 
+const LIFESTYLE_LEVELS = new Set<string>(Object.keys(LIFESTYLE_MULTIPLIERS));
+const INTENSITY_LEVELS = new Set<string>(Object.keys(EXERCISE_METS));
 const ACTIVITY_LEVELS = new Set<string>(Object.keys(ACTIVITY_MULTIPLIERS));
 
 export function getPreferences(userId: number): UserPreferences {
@@ -68,12 +120,15 @@ export function getPreferences(userId: number): UserPreferences {
   const row = db
     .prepare(
       `SELECT diet, allergies, quick_easy, disliked_ingredients, notes, gender,
-              weight_kg, age, height_cm, activity_level, timezone, provider_tags
+              weight_kg, age, height_cm, activity_level, lifestyle_activity,
+              exercise_hours_per_week, exercise_intensity, timezone, provider_tags
        FROM preferences WHERE user_id = ?`,
     )
     .get(userId) as PreferencesRow | undefined;
 
   const activityValid = row?.activity_level != null && ACTIVITY_LEVELS.has(row.activity_level);
+  const lifestyleValid = row?.lifestyle_activity != null && LIFESTYLE_LEVELS.has(row.lifestyle_activity);
+  const intensityValid = row?.exercise_intensity != null && INTENSITY_LEVELS.has(row.exercise_intensity);
 
   let providerTags: string[] | null = null;
   if (row?.provider_tags) {
@@ -100,7 +155,13 @@ export function getPreferences(userId: number): UserPreferences {
     age_set: row?.age != null,
     height_cm: row?.height_cm ?? DEFAULT_HEIGHT_CM,
     height_cm_set: row?.height_cm != null,
-    activity_level: activityValid ? (row!.activity_level as ActivityLevel) : DEFAULT_ACTIVITY_LEVEL,
+    lifestyle_activity: lifestyleValid ? (row!.lifestyle_activity as LifestyleLevel) : DEFAULT_LIFESTYLE,
+    lifestyle_activity_set: lifestyleValid,
+    exercise_hours_per_week: row?.exercise_hours_per_week ?? DEFAULT_EXERCISE_HOURS,
+    exercise_hours_per_week_set: row?.exercise_hours_per_week != null,
+    exercise_intensity: intensityValid ? (row!.exercise_intensity as ExerciseIntensity) : DEFAULT_EXERCISE_INTENSITY,
+    exercise_intensity_set: intensityValid,
+    activity_level: activityValid ? (row!.activity_level as ActivityLevel) : (DEFAULT_LIFESTYLE as ActivityLevel),
     activity_level_set: activityValid,
     timezone: isValidTimezone(row?.timezone) ? row!.timezone! : DEFAULT_TIMEZONE,
     timezone_set: isValidTimezone(row?.timezone),
@@ -109,16 +170,30 @@ export function getPreferences(userId: number): UserPreferences {
 }
 
 // Estimated Total Daily Energy Expenditure via Mifflin-St Jeor (BMR) ×
-// activity multiplier. Used to (a) show a personalized "energy" RDI
-// instead of the flat 2000kcal label reference, and (b) convert AMDR
-// (% of calories) macro targets — carb/fat/protein — into grams. Falls
-// back to defaults for any unset field, so it always returns a number;
-// callers show the "(estimated)" caveat via the *_set flags above.
+// lifestyle multiplier + structured exercise calories (MET formula).
+//
+// TDEE = BMR × LIFESTYLE_MULT + (MET × weight × exercise_hours / 7)
+//
+// The lifestyle multiplier covers NEAT + TEF + daily incidental movement.
+// Structured exercise is added on top via the Compendium MET formula,
+// converted from weekly to daily average. This separates "how active is
+// your daily life" from "how much do you work out" — the old combined
+// activity bins couldn't distinguish a desk worker who trains hard 1.5h/wk
+// from a retail worker who walks all day but never hits the gym.
+//
+// Used to (a) show a personalized "energy" RDI instead of the flat 2000kcal
+// label reference, and (b) convert AMDR (% of calories) macro targets —
+// carb/fat/protein — into grams. Falls back to defaults for any unset
+// field, so it always returns a number; callers show the "(estimated)"
+// caveat via the *_set flags above.
 export function estimateTdee(prefs: UserPreferences): number {
-  const { weight_kg, height_cm, age, gender, activity_level } = prefs;
+  const { weight_kg, height_cm, age, gender, lifestyle_activity, exercise_hours_per_week, exercise_intensity } = prefs;
   // Mifflin-St Jeor: 10*kg + 6.25*cm - 5*age + s, s = +5 (male) / -161 (female).
   // "other"/unset: average the two sex-specific offsets rather than pick one.
   const sexOffset = gender === "male" ? 5 : gender === "female" ? -161 : (5 + -161) / 2;
   const bmr = 10 * weight_kg + 6.25 * height_cm - 5 * age + sexOffset;
-  return Math.round(bmr * ACTIVITY_MULTIPLIERS[activity_level]);
+  const lifestyleKcal = bmr * LIFESTYLE_MULTIPLIERS[lifestyle_activity];
+  const met = EXERCISE_METS[exercise_intensity];
+  const exerciseKcalDay = (met * weight_kg * exercise_hours_per_week) / 7;
+  return Math.round(lifestyleKcal + exerciseKcalDay);
 }

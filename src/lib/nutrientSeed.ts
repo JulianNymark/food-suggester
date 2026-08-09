@@ -181,8 +181,8 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     unit: "g",
     category: "macro",
     description: "Builds and repairs muscle, tissue, enzymes.",
-    rdi_value: 50,
-    rdi_per_kg_value: 0.8, // takes precedence over AMDR% in effectiveRdi() — it's a real RDA, not a floor
+    rdi_value: 84, // ~1.2 g/kg × 70kg reference adult
+    rdi_per_kg_value: 1.2, // 2026 ISSN/PROT-AGE/Phillips optimal basal — the old 0.8 RDA is a nitrogen-balance deficiency floor, not a target (see extract.ts RDA-floor rule)
     rdi_value_male: null,
     rdi_value_female: null,
     rdi_pct_kcal_min: 10,

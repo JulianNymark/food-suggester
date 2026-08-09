@@ -16,8 +16,12 @@ type Prefs = {
   age_set: boolean;
   height_cm: number;
   height_cm_set: boolean;
-  activity_level: string;
-  activity_level_set: boolean;
+  lifestyle_activity: string;
+  lifestyle_activity_set: boolean;
+  exercise_hours_per_week: number;
+  exercise_hours_per_week_set: boolean;
+  exercise_intensity: string;
+  exercise_intensity_set: boolean;
   timezone: string;
   timezone_set: boolean;
 };
@@ -34,12 +38,17 @@ const DIETS = [
 
 const GENDERS = ["male", "female", "other"];
 
-const ACTIVITY_LEVELS: { value: string; label: string }[] = [
-  { value: "sedentary", label: "Sedentary (little/no exercise)" },
-  { value: "light", label: "Light (exercise 1-3 days/wk)" },
-  { value: "moderate", label: "Moderate (exercise 3-5 days/wk)" },
-  { value: "active", label: "Active (exercise 6-7 days/wk)" },
-  { value: "very_active", label: "Very active (physical job or 2x/day training)" },
+const LIFESTYLE_LEVELS: { value: string; label: string }[] = [
+  { value: "sedentary", label: "Sedentary (desk job, <5k steps)" },
+  { value: "light", label: "Light (some walking, 5-7k steps)" },
+  { value: "moderate", label: "Moderate (on feet part of day, 8-10k steps)" },
+  { value: "active", label: "Active (physical job, 10k+ steps)" },
+];
+
+const EXERCISE_INTENSITIES: { value: string; label: string }[] = [
+  { value: "light", label: "Light (normal lifting, 8-15 reps, full rest)" },
+  { value: "moderate", label: "Moderate (squats/deadlifts, explosive effort)" },
+  { value: "intense", label: "Intense (vigorous lifting, to failure, bodybuilding)" },
 ];
 
 export function PreferencesForm({ initial }: { initial: Prefs }) {
@@ -53,7 +62,9 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
   const [weightKg, setWeightKg] = useState(String(initial.weight_kg));
   const [age, setAge] = useState(String(initial.age));
   const [heightCm, setHeightCm] = useState(String(initial.height_cm));
-  const [activityLevel, setActivityLevel] = useState(initial.activity_level_set ? initial.activity_level : "");
+  const [lifestyleActivity, setLifestyleActivity] = useState(initial.lifestyle_activity_set ? initial.lifestyle_activity : "");
+  const [exerciseHours, setExerciseHours] = useState(initial.exercise_hours_per_week_set ? String(initial.exercise_hours_per_week) : "");
+  const [exerciseIntensity, setExerciseIntensity] = useState(initial.exercise_intensity_set ? initial.exercise_intensity : "");
   const [timezone, setTimezone] = useState(initial.timezone);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -82,6 +93,12 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
       setBusy(false);
       return;
     }
+    const parsedExerciseHours = exerciseHours.trim() ? Number(exerciseHours) : null;
+    if (parsedExerciseHours !== null && (!Number.isFinite(parsedExerciseHours) || parsedExerciseHours < 0 || parsedExerciseHours >= 40)) {
+      setErr("Exercise hours must be between 0 and 40.");
+      setBusy(false);
+      return;
+    }
     try {
       const res = await fetch("/api/preferences", {
         method: "PUT",
@@ -96,7 +113,9 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
           weight_kg: parsedWeight,
           age: parsedAge,
           height_cm: parsedHeight,
-          activity_level: activityLevel || null,
+          lifestyle_activity: lifestyleActivity || null,
+          exercise_hours_per_week: parsedExerciseHours,
+          exercise_intensity: exerciseIntensity || null,
           timezone: timezone || null,
         }),
       });
@@ -188,10 +207,10 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
       <hr style={{ border: "none", borderTop: "1px solid var(--border)" }} />
 
       <p className="muted" style={{ fontSize: "0.85rem", margin: 0 }}>
-        Weight, age, height, gender, and activity level estimate your daily calorie
-        need (TDEE) — this drives your energy target and your carb/fat/protein
-        targets (which are a % of calories, not a fixed number). Sensible
-        defaults are used for anything you leave blank.
+        Weight, age, height, gender, lifestyle activity, and exercise estimate
+        your daily calorie need (TDEE) — this drives your energy target and
+        your carb/fat/protein targets (which are a % of calories, not a fixed
+        number). Sensible defaults are used for anything you leave blank.
       </p>
 
       <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -275,21 +294,67 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
 
       <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <span>
-          Activity level{" "}
-          {!initial.activity_level_set && (
+          Daily lifestyle activity{" "}
+          {!initial.lifestyle_activity_set && (
             <span className="muted" style={{ fontSize: "0.8rem" }}>
-              — using default of moderate
+              — using default of sedentary
             </span>
           )}
         </span>
         <select
-          value={activityLevel}
-          onChange={(e) => setActivityLevel(e.target.value)}
+          value={lifestyleActivity}
+          onChange={(e) => setLifestyleActivity(e.target.value)}
           disabled={busy}
           style={{ padding: 6, border: "1px solid var(--border)", borderRadius: 6, font: "inherit" }}
         >
           <option value="">(not set)</option>
-          {ACTIVITY_LEVELS.map((a) => (
+          {LIFESTYLE_LEVELS.map((a) => (
+            <option key={a.value} value={a.value}>
+              {a.label}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <span>
+          Exercise hours per week{" "}
+          {!initial.exercise_hours_per_week_set && (
+            <span className="muted" style={{ fontSize: "0.8rem" }}>
+              — using default of 0
+            </span>
+          )}
+        </span>
+        <input
+          type="number"
+          min={0}
+          max={40}
+          step="0.5"
+          value={exerciseHours}
+          onChange={(e) => setExerciseHours(e.target.value)}
+          placeholder="e.g. 1.5"
+          disabled={busy}
+          style={{ padding: 6, maxWidth: 160 }}
+        />
+      </label>
+
+      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <span>
+          Exercise intensity{" "}
+          {!initial.exercise_intensity_set && (
+            <span className="muted" style={{ fontSize: "0.8rem" }}>
+              — using default of light
+            </span>
+          )}
+        </span>
+        <select
+          value={exerciseIntensity}
+          onChange={(e) => setExerciseIntensity(e.target.value)}
+          disabled={busy}
+          style={{ padding: 6, border: "1px solid var(--border)", borderRadius: 6, font: "inherit" }}
+        >
+          <option value="">(not set)</option>
+          {EXERCISE_INTENSITIES.map((a) => (
             <option key={a.value} value={a.value}>
               {a.label}
             </option>

@@ -95,7 +95,7 @@ function iso(v: unknown): string | undefined {
 
 const get_user_preferences = asTool(
   "get_user_preferences",
-  "Get the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight, age, height, activity level (all used to estimate their daily calorie need / TDEE, which drives the energy RDI and the carb/fat/protein targets), and timezone (used to determine 'today').",
+  "Get the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight, age, height, lifestyle activity level, exercise hours per week, exercise intensity (all used to estimate their daily calorie need / TDEE, which drives the energy RDI and the carb/fat/protein targets), and timezone (used to determine 'today').",
   { type: "object", properties: {}, additionalProperties: false },
   async (_args, ctx) => ({ preferences: getPreferences(ctx.userId) }),
 );
@@ -592,7 +592,7 @@ const list_nutrients = asTool(
 
 const set_user_preferences = asTool(
   "set_user_preferences",
-  "Set the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight (kg), age, height (cm), activity level, and/or timezone (IANA name, e.g. 'Europe/Oslo' — used to determine 'today'). Weight/age/height/gender/activity_level together estimate the user's TDEE (daily calorie need), which drives the energy RDI and the carb/fat/protein AMDR targets — ask for these (briefly, not all at once) if the user wants accurate calorie/macro targets instead of population defaults. Pass only the fields you want to change; omit fields to leave them as-is.",
+  "Set the current user's diet, allergies, quick_easy flag, disliked ingredients, notes, gender, body weight (kg), age, height (cm), lifestyle activity level, exercise hours per week, exercise intensity, and/or timezone (IANA name, e.g. 'Europe/Oslo' — used to determine 'today'). Weight/age/height/gender/lifestyle/exercise together estimate the user's TDEE (daily calorie need), which drives the energy RDI and the carb/fat/protein AMDR targets — ask for these (briefly, not all at once) if the user wants accurate calorie/macro targets instead of population defaults. Pass only the fields you want to change; omit fields to leave them as-is.",
   {
     type: "object",
     properties: {
@@ -609,10 +609,19 @@ const set_user_preferences = asTool(
       weight_kg: { type: "number", description: "Body weight in kg. Used for g/kg RDIs (protein) and TDEE." },
       age: { type: "number", description: "Age in years. Used for TDEE." },
       height_cm: { type: "number", description: "Height in cm. Used for TDEE." },
-      activity_level: {
+      lifestyle_activity: {
         type: "string",
-        enum: ["sedentary", "light", "moderate", "active", "very_active"],
-        description: "sedentary=little/no exercise, light=1-3 days/wk, moderate=3-5 days/wk, active=6-7 days/wk, very_active=physical job or 2x/day training. Used as the TDEE activity multiplier.",
+        enum: ["sedentary", "light", "moderate", "active"],
+        description: "Daily non-exercise lifestyle activity (job + daily movement, NOT structured workouts). sedentary=desk job, <5k steps; light=some walking, 5-7k steps; moderate=on feet part of day, 8-10k steps; active=physical job or very active daily life, 10k+ steps. Used as the TDEE lifestyle multiplier (1.2-1.5).",
+      },
+      exercise_hours_per_week: {
+        type: "number",
+        description: "Hours of structured exercise per week (e.g. 1.5 for two 45-min sessions). Added to TDEE via the MET formula: MET × weight × hours / 7. Set to 0 if no structured exercise.",
+      },
+      exercise_intensity: {
+        type: "string",
+        enum: ["light", "moderate", "intense"],
+        description: "Intensity of structured exercise. light=normal resistance training, 8-15 reps, full rest (3.5 MET); moderate=squats/deadlifts, explosive effort (5.0 MET); intense=vigorous lifting, to failure, bodybuilding (6.0 MET). MET values from the 2024 Adult Compendium.",
       },
       timezone: { type: "string", description: "IANA timezone, e.g. 'Europe/Oslo', 'America/New_York'. Used to determine what day is 'today'." },
     },
@@ -640,10 +649,17 @@ const set_user_preferences = asTool(
     if (typeof args.height_cm === "number" && args.height_cm > 50 && args.height_cm < 272)
       patch.height_cm = args.height_cm;
     if (
-      typeof args.activity_level === "string" &&
-      ["sedentary", "light", "moderate", "active", "very_active"].includes(args.activity_level)
+      typeof args.lifestyle_activity === "string" &&
+      ["sedentary", "light", "moderate", "active"].includes(args.lifestyle_activity)
     )
-      patch.activity_level = args.activity_level;
+      patch.lifestyle_activity = args.lifestyle_activity;
+    if (typeof args.exercise_hours_per_week === "number" && args.exercise_hours_per_week >= 0 && args.exercise_hours_per_week < 40)
+      patch.exercise_hours_per_week = args.exercise_hours_per_week;
+    if (
+      typeof args.exercise_intensity === "string" &&
+      ["light", "moderate", "intense"].includes(args.exercise_intensity)
+    )
+      patch.exercise_intensity = args.exercise_intensity;
     if (typeof args.timezone === "string" && isValidTimezone(args.timezone))
       patch.timezone = args.timezone;
     if (Object.keys(patch).length === 0)

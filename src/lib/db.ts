@@ -292,6 +292,53 @@ function migrate(db: Database.Database) {
   if (!prefHas.has("provider_tags")) {
     db.exec(`ALTER TABLE preferences ADD COLUMN provider_tags TEXT`);
   }
+  if (!prefHas.has("lifestyle_activity")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN lifestyle_activity TEXT`);
+  }
+  if (!prefHas.has("exercise_hours_per_week")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN exercise_hours_per_week REAL`);
+  }
+  if (!prefHas.has("exercise_intensity")) {
+    db.exec(`ALTER TABLE preferences ADD COLUMN exercise_intensity TEXT`);
+  }
+
+  // One-time backfill: map the old 5-bin activity_level (which combined
+  // daily lifestyle + structured exercise into one multiplier) into the
+  // new separated model: lifestyle_activity (daily non-exercise movement)
+  // + exercise_hours_per_week + exercise_intensity. The mapping is
+  // approximate — the old bins can't be perfectly decomposed — but it
+  // keeps existing users in a reasonable ballpark. Idempotent: only
+  // touches rows where lifestyle_activity is still NULL.
+  //
+  // Mapping (derived from tdeecalculator.org activity guide 2026):
+  //   sedentary (1.2)   → lifestyle=sedentary, 0 hrs, light
+  //   light (1.375)     → lifestyle=light, 0 hrs, light
+  //     (old "light" = walking 30min/day + 5-7k steps, NOT gym training)
+  //   moderate (1.55)   → lifestyle=moderate, 4 hrs, moderate
+  //     (old "moderate" = 3-5 days training ≈ 4 hrs at moderate intensity)
+  //   active (1.725)    → lifestyle=active, 7 hrs, intense
+  //     (old "active" = 6-7 days hard training ≈ 7 hrs at high intensity)
+  //   very_active (1.9) → lifestyle=active, 12 hrs, intense
+  //     (old "very_active" = 2x/day training or physical job + training)
+  const needsLifestyleBackfill = db
+    .prepare(`SELECT user_id, activity_level FROM preferences WHERE lifestyle_activity IS NULL`)
+    .all() as { user_id: number; activity_level: string | null }[];
+  if (needsLifestyleBackfill.length > 0) {
+    const map: Record<string, { lifestyle: string; hours: number; intensity: string }> = {
+      sedentary: { lifestyle: "sedentary", hours: 0, intensity: "light" },
+      light: { lifestyle: "light", hours: 0, intensity: "light" },
+      moderate: { lifestyle: "moderate", hours: 4, intensity: "moderate" },
+      active: { lifestyle: "active", hours: 7, intensity: "intense" },
+      very_active: { lifestyle: "active", hours: 12, intensity: "intense" },
+    };
+    const upd = db.prepare(
+      `UPDATE preferences SET lifestyle_activity = ?, exercise_hours_per_week = ?, exercise_intensity = ? WHERE user_id = ? AND lifestyle_activity IS NULL`,
+    );
+    for (const row of needsLifestyleBackfill) {
+      const m = map[row.activity_level ?? "sedentary"] ?? map.sedentary;
+      upd.run(m.lifestyle, m.hours, m.intensity, row.user_id);
+    }
+  }
 
   // Backfill local_date on meals that predate the column. The calendar date
   // is a historical fact about when the user ate the meal, computed from
@@ -358,6 +405,23 @@ function migrate(db: Database.Database) {
   db.prepare(
     `UPDATE nutrients SET category = 'other', name = 'Total sugars' WHERE slug = 'sugars'`,
   ).run();
+
+  // One-time RDI correction: protein's rdi_per_kg_value was seeded at 0.8
+  // (the nitrogen-balance RDA deficiency floor) — the 2026 ISSN/PROT-AGE/
+  // Phillips consensus puts the optimal basal target at 1.2 g/kg. The seed
+  // file now plants 1.2, but seedNutrients() only fills gaps (never
+  // overwrites), so existing installs are stuck at 0.8. Bump any row still
+  // carrying the old floor — idempotent: once at 1.2 the guard doesn't match.
+  // Also bumps the flat fallback rdi_value 50 → 84 (1.2 × 70kg reference) so
+  // the two stay consistent for users without a set body weight.
+  const oldProtein = db
+    .prepare(`SELECT slug FROM nutrients WHERE slug = 'protein' AND rdi_per_kg_value = 0.8`)
+    .get() as { slug: string } | undefined;
+  if (oldProtein) {
+    db.prepare(
+      `UPDATE nutrients SET rdi_per_kg_value = 1.2, rdi_value = 84 WHERE slug = 'protein'`,
+    ).run();
+  }
 
   // NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs
   // here. USDA #268 (Energy kJ) is now skipped at insert (see
