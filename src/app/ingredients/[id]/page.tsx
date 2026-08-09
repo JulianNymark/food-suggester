@@ -53,7 +53,7 @@ export default async function IngredientDetailPage({
       `SELECT in_n.nutrient_slug AS slug, in_n.amount_per_100g, in_n.unit,
               n.name, n.category, n.rdi_value, n.rdi_per_kg_value,
               n.rdi_value_male, n.rdi_value_female, n.rdi_pct_kcal_min, n.rdi_pct_kcal_max,
-              n.rdi_kind, n.rdi_ceiling_hard_pct, n.rdi_ceiling_soft_pct, n.description
+              n.rdi_kind, n.rdi_ceiling_hard_pct, n.rdi_ceiling_soft_pct, n.storage_days, n.description
        FROM ingredient_nutrients in_n
        LEFT JOIN nutrients n ON n.slug = in_n.nutrient_slug
        WHERE in_n.ingredient_id = ?
@@ -74,6 +74,7 @@ export default async function IngredientDetailPage({
       rdi_kind: "target" | "ceiling";
       rdi_ceiling_hard_pct: number | null;
       rdi_ceiling_soft_pct: number | null;
+      storage_days: number | null;
       description: string | null;
     }[];
 

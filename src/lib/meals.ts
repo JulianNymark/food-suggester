@@ -44,6 +44,7 @@ export type NutrientTotal = {
   rdi_kind: "target" | "ceiling"; // target: over 100% is fine/good. ceiling: over 100% is the concern (color the bar toward red).
   rdi_ceiling_hard_pct: number | null; // ceiling only: %RDI for a fully-red bar. null = generic default.
   rdi_ceiling_soft_pct: number | null; // ceiling only: %RDI at which the green→red gradient starts. null = generic default (100).
+  storage_days: number | null; // body storage duration in days; drives rolling-average gap computation. null = unknown (treated as 1 = today only).
   pct: number | null; // null when RDI unknown
 };
 
@@ -362,7 +363,8 @@ const RDI_COLUMNS = `n.rdi_value AS rdi_value,
               n.rdi_pct_kcal_max AS rdi_pct_kcal_max,
               n.rdi_kind AS rdi_kind,
               n.rdi_ceiling_hard_pct AS rdi_ceiling_hard_pct,
-              n.rdi_ceiling_soft_pct AS rdi_ceiling_soft_pct`;
+              n.rdi_ceiling_soft_pct AS rdi_ceiling_soft_pct,
+              n.storage_days AS storage_days`;
 
 export type RdiRow = {
   slug: string;
@@ -375,6 +377,7 @@ export type RdiRow = {
   rdi_kind: "target" | "ceiling";
   rdi_ceiling_hard_pct: number | null;
   rdi_ceiling_soft_pct: number | null;
+  storage_days: number | null;
 };
 
 // Macros whose DRI is expressed as a % of daily calories (AMDR) rather than
@@ -459,6 +462,7 @@ export function nutritionSummary(
       rdi_kind: r.rdi_kind ?? "target",
       rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
       rdi_ceiling_soft_pct: r.rdi_ceiling_soft_pct ?? null,
+      storage_days: r.storage_days ?? null,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });
@@ -505,6 +509,7 @@ function backfillMacros(
       rdi_kind: m.rdi_kind ?? "target",
       rdi_ceiling_hard_pct: m.rdi_ceiling_hard_pct ?? null,
       rdi_ceiling_soft_pct: m.rdi_ceiling_soft_pct ?? null,
+      storage_days: m.storage_days ?? null,
       pct: rdi != null ? 0 : null,
     });
   }
@@ -518,26 +523,91 @@ export type NutrientGap = {
   name: string;
   unit: string;
   category: string | null;
-  amount: number;
+  amount: number;          // today's intake
   rdi_value: number;
-  pct: number;
-  deficit: number; // rdi - amount (positive = short, negative = over)
+  pct: number;             // today's % RDI
+  deficit: number;         // rdi - amount (positive = short, negative = over)
   rdi_kind: "target" | "ceiling";
+  // Rolling-average trend over the nutrient's body-storage window. For
+  // macros (storage_days=1) these equal today's values. For micros with
+  // longer storage, trend_pct is the more meaningful signal — a single
+  // low day doesn't matter if the rolling average is fine.
+  storage_days: number;    // body storage window in days (1 = daily need)
+  trend_amount: number;    // avg daily intake over the storage window
+  trend_pct: number;       // avg daily % RDI over the storage window
+  trend_days: number;      // actual days in the window (may be < storage_days if tracking history is shorter)
 };
 
 export type NutritionGapsResult = {
   date: string;
   threshold: number;
   // All target macros first (full status, even over 100%), then under-threshold
-  // target micros sorted by worst %. Ceiling nutrients are excluded — being
-  // under a ceiling is good, not a gap. Macros always appear so the agent sees
-  // the full macro picture regardless of whether each is technically a gap.
+  // target micros sorted by worst trend_pct. Ceiling nutrients are excluded —
+  // being under a ceiling is good, not a gap. Macros always appear so the
+  // agent sees the full macro picture regardless of whether each is technically a gap.
   gaps: NutrientGap[];
   // Ceiling nutrients over their soft threshold — the concern direction for
   // ceilings is over-consumption, not deficiency. Empty when nothing is over.
   ceilings: NutrientGap[];
   has_rdi: boolean;
 };
+
+// Compute the rolling-average daily intake for each nutrient slug over the
+// given window (ending on `date`, inclusive). Returns a map of slug →
+// { total, days, avg }. Days with no meals count as zero intake — the
+// average is total / window_days, not total / days_with_meals.
+function rollingAvgIntake(
+  userId: number,
+  endDate: string,
+  windowDays: number,
+): Map<string, { total: number; days: number; avg: number }> {
+  const db = getDb();
+  // The window is [endDate - windowDays + 1, endDate] inclusive.
+  // Compute the start date by subtracting windowDays-1 days.
+  const end = new Date(endDate + "T00:00:00Z");
+  const start = new Date(end);
+  start.setUTCDate(start.getUTCDate() - (windowDays - 1));
+  const startStr = start.toISOString().slice(0, 10);
+
+  const rows = db
+    .prepare(
+      `SELECT in_n.nutrient_slug AS slug,
+              SUM(in_n.amount_per_100g * mi.grams / 100.0) AS total
+       FROM meals m
+       JOIN meal_items mi ON mi.meal_id = m.id
+       JOIN ingredient_nutrients in_n ON in_n.ingredient_id = mi.ingredient_id
+       WHERE m.user_id = ? AND m.local_date >= ? AND m.local_date <= ?
+       GROUP BY in_n.nutrient_slug`,
+    )
+    .all(userId, startStr, endDate) as { slug: string; total: number }[];
+
+  // Find the actual number of days the user has been tracking (from first
+  // meal to endDate). This caps the window for new users so a 90-day nutrient
+  // doesn't show 0% avg when only 3 days of data exist.
+  const firstMeal = db
+    .prepare(
+      `SELECT MIN(local_date) AS first_date FROM meals WHERE user_id = ? AND local_date <= ?`,
+    )
+    .get(userId, endDate) as { first_date: string | null };
+
+  let effectiveDays = windowDays;
+  if (firstMeal.first_date) {
+    const first = new Date(firstMeal.first_date + "T00:00:00Z");
+    const trackingDays = Math.floor((end.getTime() - first.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+    effectiveDays = Math.max(1, Math.min(windowDays, trackingDays));
+  }
+
+  const result = new Map<string, { total: number; days: number; avg: number }>();
+  for (const r of rows) {
+    result.set(r.slug, {
+      total: r.total,
+      days: effectiveDays,
+      avg: r.total / effectiveDays,
+    });
+  }
+  // Nutrients with no intake at all in the window still need an entry (avg=0).
+  return result;
+}
 
 export function nutritionGaps(
   userId: number,
@@ -550,12 +620,38 @@ export function nutritionGaps(
     (n) => n.rdi_value != null && n.rdi_value > 0,
   );
 
+  // Collect all unique storage_days values > 1 to compute rolling averages
+  // efficiently — one query per distinct window size, not one per nutrient.
+  const windowSizes = new Set<number>();
+  for (const n of summary.nutrients) {
+    const sd = n.storage_days ?? 1;
+    if (sd > 1) windowSizes.add(sd);
+  }
+  // Map: slug → rolling avg data. For storage_days=1 (macros, electrolytes),
+  // today's values ARE the trend — no query needed.
+  const trendBySlug = new Map<string, { total: number; days: number; avg: number }>();
+  for (const windowDays of windowSizes) {
+    const avgData = rollingAvgIntake(userId, date, windowDays);
+    for (const [slug, data] of avgData) {
+      // If multiple windows overlap (shouldn't — each nutrient has one
+      // storage_days), last write wins. Each nutrient only reads its own.
+      trendBySlug.set(slug, data);
+    }
+  }
+
   const targetMacros: NutrientGap[] = [];
   const microGaps: NutrientGap[] = [];
   const ceilingsOver: NutrientGap[] = [];
 
   for (const n of summary.nutrients) {
     if (n.rdi_value == null || n.rdi_value <= 0 || n.pct == null) continue;
+    const storageDays = n.storage_days ?? 1;
+    const trend = storageDays > 1
+      ? (trendBySlug.get(n.slug) ?? { total: 0, days: storageDays, avg: 0 })
+      : { total: n.amount, days: 1, avg: n.amount };
+    const trendPct = Math.round((trend.avg / n.rdi_value) * 1000) / 10;
+    const trendAmount = Math.round(trend.avg * 1000) / 1000;
+
     const gap: NutrientGap = {
       slug: n.slug,
       name: n.name,
@@ -566,6 +662,10 @@ export function nutritionGaps(
       pct: n.pct,
       deficit: Math.round((n.rdi_value - n.amount) * 1000) / 1000,
       rdi_kind: n.rdi_kind,
+      storage_days: storageDays,
+      trend_amount: trendAmount,
+      trend_pct: trendPct,
+      trend_days: trend.days,
     };
 
     if (n.rdi_kind === "ceiling") {
@@ -581,13 +681,18 @@ export function nutritionGaps(
       // Always include all target macros — the agent needs the full macro
       // picture (even over-100% macros) to make informed suggestions.
       targetMacros.push(gap);
-    } else if (n.pct < threshold) {
+    } else if (trendPct < threshold) {
+      // For micros, use TREND % (rolling average over storage window) as the
+      // gap criterion, not today's %. A single low day doesn't matter if the
+      // rolling average is fine — the body has stores to cover it.
       microGaps.push(gap);
     }
   }
 
+  // Macros sorted by today's pct (daily need — today's status is what matters).
   targetMacros.sort((a, b) => a.pct - b.pct);
-  microGaps.sort((a, b) => a.pct - b.pct);
+  // Micros sorted by trend_pct (persistent gap = more concerning than a single-day miss).
+  microGaps.sort((a, b) => a.trend_pct - b.trend_pct);
   ceilingsOver.sort((a, b) => b.pct - a.pct); // worst over-consumption first
 
   return {
@@ -640,6 +745,7 @@ export function mealNutrition(
       rdi_kind: r.rdi_kind ?? "target",
       rdi_ceiling_hard_pct: r.rdi_ceiling_hard_pct ?? null,
       rdi_ceiling_soft_pct: r.rdi_ceiling_soft_pct ?? null,
+      storage_days: r.storage_days ?? null,
       pct: rdi != null ? Math.round((r.amount / rdi) * 1000) / 10 : null,
     };
   });

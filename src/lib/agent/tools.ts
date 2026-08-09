@@ -129,7 +129,7 @@ const get_nutrition_summary = asTool(
 
 const get_nutrition_gaps = asTool(
   "get_nutrition_gaps",
-  "Get the user's nutrient gaps for today (default today, in the user's own timezone). Returns: (1) gaps — all target macros FIRST (energy, protein, carbohydrate, fiber, fat — full status regardless of %, so you always see the macro picture), then under-threshold micros sorted by worst %. Ceiling nutrients (sodium, added sugars, saturated fat, cholesterol, trans fat) are EXCLUDED from gaps — being under a ceiling is good, not a gap. (2) ceilings — ceiling nutrients over their soft threshold (over-consumption concerns to watch). (3) has_rdi — false if no RDI values populated yet. Call this before suggesting meals. MACROS ARE THE FOUNDATION: address macro gaps (energy, protein, carbs, fiber, fat) before micro gaps.",
+  "Get the user's nutrient gaps for today (default today, in the user's own timezone). Returns: (1) gaps — all target macros FIRST (energy, protein, carbohydrate, fiber, fat — full status regardless of %, so you always see the macro picture), then under-threshold micros sorted by worst trend_pct. For micros, the gap criterion uses a ROLLING AVERAGE over the nutrient's body-storage window (storage_days), not just today's intake — a single low day doesn't matter if the rolling average is fine. Each gap includes today's % and trend % (rolling avg), plus storage_days and trend_days so you can judge reliability. Ceiling nutrients (sodium, added sugars, saturated fat, cholesterol, trans fat) are EXCLUDED from gaps — being under a ceiling is good, not a gap. (2) ceilings — ceiling nutrients over their soft threshold (over-consumption concerns to watch). (3) has_rdi — false if no RDI values populated yet. Call this before suggesting meals. MACROS ARE THE FOUNDATION: address macro gaps (energy, protein, carbs, fiber, fat) before micro gaps.",
   {
     type: "object",
     properties: { date: { type: "string", description: "YYYY-MM-DD, default today in the user's timezone" } },
@@ -571,7 +571,7 @@ const list_nutrients = asTool(
     seedNutrients(db); // backfill any bare metadata-only row created mid-session by a USDA import
     const rows = db
       .prepare(
-        `SELECT slug, name, unit, category, rdi_value, rdi_source_name
+        `SELECT slug, name, unit, category, rdi_value, rdi_source_name, storage_days
          FROM nutrients ORDER BY category, name`,
       )
       .all() as {
@@ -581,6 +581,7 @@ const list_nutrients = asTool(
       category: string | null;
       rdi_value: number | null;
       rdi_source_name: string | null;
+      storage_days: number | null;
     }[];
     return {
       total: rows.length,
@@ -801,6 +802,7 @@ const update_nutrient = asTool(
       rdi_kind: { type: "string", enum: ["target", "ceiling"], description: "target: over 100% is fine/good (vitamins, protein...). ceiling: over 100% is the concern (sodium, saturated fat...) — colors the progress bar toward red." },
       rdi_ceiling_hard_pct: { type: "number", description: "Ceiling nutrients only: %RDI at which the progress bar is fully red (default 150 if unset). Lower = redden faster (e.g. trans fat: 110, no safe level). Higher = more lenient (e.g. cholesterol: 200, weaker evidence for strict harm)." },
       rdi_ceiling_soft_pct: { type: "number", description: "Ceiling nutrients only: %RDI at which the green→red gradient STARTS (default 100). Lower = redden sooner (e.g. added sugars: 10, no safe/needed intake so even a little should read as 'watch this')." },
+      storage_days: { type: "integer", description: "How long the body can sustain normal function without intake before deficiency symptoms begin (e.g. vitamin C ≈ 14, vitamin B12 ≈ 90, iron ≈ 90, calcium ≈ 30, thiamin ≈ 7). Drives rolling-average gap computation: macros = 1 (daily), short-storage micros = 7-14, long-storage = 30-90. Set when you've verified the storage duration for a nutrient." },
     },
     required: ["slug"],
     additionalProperties: false,
@@ -828,6 +830,7 @@ const update_nutrient = asTool(
       ["rdi_kind", args.rdi_kind === "target" || args.rdi_kind === "ceiling" ? args.rdi_kind : undefined],
       ["rdi_ceiling_hard_pct", typeof args.rdi_ceiling_hard_pct === "number" ? args.rdi_ceiling_hard_pct : undefined],
       ["rdi_ceiling_soft_pct", typeof args.rdi_ceiling_soft_pct === "number" ? args.rdi_ceiling_soft_pct : undefined],
+      ["storage_days", typeof args.storage_days === "number" ? args.storage_days : undefined],
     ];
     for (const [col, val] of fields) {
       if (val !== undefined) {
@@ -841,7 +844,8 @@ const update_nutrient = asTool(
     const row = db
       .prepare(
         `SELECT slug, name, unit, category, rdi_value, rdi_per_kg_value, rdi_value_male, rdi_value_female,
-                rdi_pct_kcal_min, rdi_pct_kcal_max, rdi_kind, rdi_ceiling_hard_pct, rdi_source_url, rdi_source_name
+                rdi_pct_kcal_min, rdi_pct_kcal_max, rdi_kind, rdi_ceiling_hard_pct, rdi_ceiling_soft_pct, storage_days,
+                rdi_source_url, rdi_source_name
          FROM nutrients WHERE slug = ?`,
       )
       .get(slug);
@@ -1045,7 +1049,7 @@ const delete_ingredient = asTool(
 
 const suggest_meals = asTool(
   "suggest_meals",
-  "Suggest meals that cover the user's current nutrient gaps. Reads today's full gap list (all target macros first, then under-threshold micros; ceilings separated), finds stored ingredients whose nutrients overlap the deficits, searches the web for meal ideas using those ingredients, and returns 1-3 candidates with reasoning. Respects diet/allergies/dislikes. The result includes the full macro status, the full gaps list, ceiling concerns, and candidate ingredients — so you have the complete picture to reason from. Call get_nutrition_gaps first (or pass gaps yourself) — this tool also calls it if gaps are omitted. MACROS FIRST: prioritize ingredients that cover macro deficits (energy, protein, carbs, fiber, fat) before micro deficits.",
+  "Suggest meals that cover the user's current nutrient gaps. Reads today's full gap list (all target macros first, then under-threshold micros using rolling-average over body-storage window; ceilings separated), finds stored ingredients whose nutrients overlap the deficits, searches the web for meal ideas using those ingredients, and returns 1-3 candidates with reasoning. Respects diet/allergies/dislikes. The result includes the full macro status, the full gaps list (with trend % for micros), ceiling concerns, and candidate ingredients — so you have the complete picture to reason from. Call get_nutrition_gaps first (or pass gaps yourself) — this tool also calls it if gaps are omitted. MACROS FIRST: prioritize ingredients that cover macro deficits (energy, protein, carbs, fiber, fat) before micro deficits. For micros, focus on persistent gaps (low trend_pct over storage window), not single-day dips.",
   {
     type: "object",
     properties: {
@@ -1141,19 +1145,25 @@ const suggest_meals = asTool(
       if (suggestions.length >= 3) break;
     }
 
-    // Full result: macros (always), gaps (full list), ceilings, candidates,
-    // suggestions. The agent gets the complete nutrition picture to reason
-    // from — not a truncated top-5.
+    // Full result: macros (always), gaps (full list with trend), ceilings,
+    // candidates, suggestions. The agent gets the complete nutrition picture
+    // to reason from — not a truncated top-5.
     const macros = gapsResult.gaps
       .filter((g) => g.category === "macro")
       .map((g) => ({ slug: g.slug, name: g.name, amount: g.amount, rdi_value: g.rdi_value, unit: g.unit, pct: g.pct, deficit: g.deficit }));
+
+    const gapsOut = gapsResult.gaps.map((g) => ({
+      name: g.name, pct: g.pct, deficit: g.deficit, unit: g.unit, category: g.category,
+      ...(g.storage_days > 1 ? { trend_pct: g.trend_pct, trend_amount: g.trend_amount, storage_days: g.storage_days, trend_days: g.trend_days } : {}),
+    }));
+    const ceilingsOut = gapsResult.ceilings.map((g) => ({ name: g.name, pct: g.pct, amount: g.amount, rdi_value: g.rdi_value, unit: g.unit }));
 
     if (suggestions.length === 0 && candidates.length === 0) {
       return {
         date: today,
         macros,
-        gaps: gapsResult.gaps.map((g) => ({ name: g.name, pct: g.pct, deficit: g.deficit, unit: g.unit, category: g.category })),
-        ceilings: gapsResult.ceilings.map((g) => ({ name: g.name, pct: g.pct, amount: g.amount, rdi_value: g.rdi_value, unit: g.unit })),
+        gaps: gapsOut,
+        ceilings: ceilingsOut,
         candidates_considered: candidates,
         suggestions: [],
         reason: `Gaps today: ${gapsResult.gaps.slice(0, 8).map((g) => g.name).join(", ")}. No stored ingredients cover these yet — log meals with ingredients rich in these nutrients, or call lookup_ingredient to fetch some.`,
@@ -1163,8 +1173,8 @@ const suggest_meals = asTool(
     return {
       date: today,
       macros,
-      gaps: gapsResult.gaps.map((g) => ({ name: g.name, pct: g.pct, deficit: g.deficit, unit: g.unit, category: g.category })),
-      ceilings: gapsResult.ceilings.map((g) => ({ name: g.name, pct: g.pct, amount: g.amount, rdi_value: g.rdi_value, unit: g.unit })),
+      gaps: gapsOut,
+      ceilings: ceilingsOut,
       candidates_considered: candidates,
       suggestions,
     };

@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS nutrients (
   rdi_kind        TEXT NOT NULL DEFAULT 'target', -- target|ceiling — over 100% is fine/good (target: vitamins, protein, fiber...) vs something to minimize (ceiling: sodium, saturated fat, added sugars, trans fat, cholesterol)
   rdi_ceiling_hard_pct REAL,                     -- ceiling nutrients only: %RDI at which the progress bar is fully red. NULL = generic default (150) in code. Per-nutrient override — e.g. trans fat should redden fast (no safe level), cholesterol/approximated-sugar can be more lenient. One-time seed default, agent-adjustable via update_nutrient.
   rdi_ceiling_soft_pct REAL,                     -- ceiling nutrients only: %RDI at which the green→red gradient STARTS. NULL = generic default (100) — bar stays green up to 100% then reddens. Lower = redden sooner, for nutrients with no safe/needed intake where even a little should read as "watch this" (e.g. added sugars: 10, so the bar visibly warms from 10% on). Agent-adjustable via update_nutrient.
+  storage_days    INTEGER,                       -- how long the body can sustain normal function without intake before deficiency symptoms begin (e.g. vitamin C ≈ 14 days, vitamin B12 ≈ 1000+ days). Drives rolling-average gap computation: macros = 1 (daily), short-storage micros = 7-14, long-storage = 30-90. NULL = unknown, treated as 1 (today only).
   notes           TEXT,
   created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -411,6 +412,16 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 13,
+    description: "nutrients: add storage_days column (body storage duration in days — drives rolling-average gap computation)",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(nutrients)`).all() as { name: string }[];
+      if (!new Set(cols.map((c) => c.name)).has("storage_days")) {
+        db.exec(`ALTER TABLE nutrients ADD COLUMN storage_days INTEGER`);
+      }
+    },
+  },
 ];
 
 // NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs
@@ -481,6 +492,11 @@ export function seedNutrients(db: Database.Database) {
   const syncSoftPct = db.prepare(
     `UPDATE nutrients SET rdi_ceiling_soft_pct = ? WHERE slug = ? AND rdi_ceiling_soft_pct IS NULL AND ? IS NOT NULL`,
   );
+  // storage_days: same backfill-only rule — only sets when the row doesn't
+  // have one yet. Agent or user can override via update_nutrient.
+  const syncStorageDays = db.prepare(
+    `UPDATE nutrients SET storage_days = ? WHERE slug = ? AND storage_days IS NULL AND ? IS NOT NULL`,
+  );
   const insertMany = db.transaction((rows: typeof NUTRIENT_SEED) => {
     for (const n of rows) {
       insert.run(
@@ -502,6 +518,7 @@ export function seedNutrients(db: Database.Database) {
       syncKind.run(n.rdi_kind, n.slug, n.rdi_kind);
       syncHardPct.run(n.rdi_ceiling_hard_pct, n.slug, n.rdi_ceiling_hard_pct);
       syncSoftPct.run(n.rdi_ceiling_soft_pct, n.slug, n.rdi_ceiling_soft_pct);
+      syncStorageDays.run(n.storage_days ?? null, n.slug, n.storage_days ?? null);
     }
   });
   insertMany(NUTRIENT_SEED);

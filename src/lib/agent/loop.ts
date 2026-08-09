@@ -93,21 +93,25 @@ async function buildSystemPrompt(
 
   const macroGaps = gaps.gaps.filter((g) => g.category === "macro");
   const microGaps = gaps.gaps.filter((g) => g.category !== "macro");
-  const fmtGap = (g: { name: string; amount: number; rdi_value: number; unit: string; pct: number; deficit: number }) =>
+  const fmtMacro = (g: { name: string; amount: number; rdi_value: number; unit: string; pct: number; deficit: number }) =>
     `- ${g.name}: ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}% RDI${g.deficit > 0 ? `, deficit ${g.deficit} ${g.unit}` : ""})`;
+  const fmtMicro = (g: { name: string; amount: number; rdi_value: number; unit: string; pct: number; trend_pct: number; trend_amount: number; storage_days: number; trend_days: number }) =>
+    `- ${g.name}: today ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}%), ${g.trend_days}d-avg ${Math.round(g.trend_amount * 10) / 10}/${g.rdi_value} (${g.trend_pct}% RDI${g.storage_days > 1 ? `, ${g.storage_days}d storage` : ""})`;
+  const fmtCeiling = (g: { name: string; amount: number; rdi_value: number; unit: string; pct: number }) =>
+    `- ${g.name}: ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}% RDI — over limit)`;
 
   const sections: string[] = [];
   if (macroGaps.length > 0) {
-    sections.push("Macronutrients (priority — address these first):");
-    sections.push(macroGaps.map(fmtGap).join("\n"));
+    sections.push("Macronutrients (daily — address these first):");
+    sections.push(macroGaps.map(fmtMacro).join("\n"));
   }
   if (microGaps.length > 0) {
-    sections.push("Micro gaps (under 80% RDI — long-term deficiency risks):");
-    sections.push(microGaps.map(fmtGap).join("\n"));
+    sections.push("Micro gaps (persistent low intake over body-storage window — long-term deficiency risk):");
+    sections.push(microGaps.map(fmtMicro).join("\n"));
   }
   if (gaps.ceilings.length > 0) {
     sections.push("Ceilings over limit (reduce these):");
-    sections.push(gaps.ceilings.map(fmtGap).join("\n"));
+    sections.push(gaps.ceilings.map(fmtCeiling).join("\n"));
   }
 
   const gapLines = sections.length > 0
@@ -138,6 +142,7 @@ Core rules:
 - To undo or fix a meal: call delete_meal or update_meal. "scratch that", "remove it", "it" etc. refer to the most recent meal — call list_meals if unsure which.
 - Before suggesting meals: call get_nutrition_gaps. Use suggest_meals for data-driven ideas, or reason from the gaps yourself. If has_rdi is false, call lookup_nutrient_rdi for common nutrients first to bootstrap RDI values.
 - MACROS FIRST: macronutrients (energy, protein, carbohydrate, fiber, fat) are the foundation — hitting your macro targets is the most important priority. Address macro gaps before micro gaps. Micronutrient gaps matter for long-term deficiency prevention, but only after macros are on track. The gaps list always shows macros first; lead your suggestions with macro coverage. When suggesting meals, prioritize ingredients that fill energy/protein/carb/fiber deficits — Greek yogurt for protein, oats for carbs+fiber, nuts for fat+energy, etc. — then layer in micro-gap coverage as a secondary benefit.
+- MICRO TREND vs TODAY: micronutrient gaps use a ROLLING AVERAGE over the nutrient's body-storage window (storage_days), not just today's intake. Many nutrients are stored by the body — vitamin B12 stores last years, vitamin A months, vitamin C weeks. A single low day for a long-storage nutrient is NOT a concern if the rolling average is fine. The gaps list shows both today's % and the trend % (rolling avg). Prioritize the trend % for micros — a persistent low trend_pct is the real deficiency signal. The storage_days value tells you how long the body can go without intake before deficiency: short (7-14d) = address sooner, long (90d) = less urgent. Macros have storage_days=1 — today's % is the only signal that matters for them.
 - RDI bootstrap: if list_nutrients returns empty (fresh install), DO NOT ASK — call bootstrap_nutrient_rdis to fetch a comprehensive RDI table and fill many nutrients in one shot. If that fails or leaves gaps, call lookup_nutrient_rdi for remaining common ones. Do this proactively in the same turn, then proceed with whatever the user asked.
 - RDI re-evaluation: if the user says an RDI value seems wrong or off, call reevaluate_nutrient_rdi to force a fresh multi-source lookup that overwrites the stored value.
 - NEVER research RDI values yourself with search_web/web_fetch and NEVER write nutrient RDI numbers via update_nutrient based on your own reading of a page. lookup_nutrient_rdi/bootstrap_nutrient_rdis/reevaluate_nutrient_rdi run a dedicated extraction pass that knows how to reject floor/minimum values (e.g. the 130g carb RDA), split gendered and per-kg values correctly, and record the source. Reading it yourself skips all of that and produces bad data. update_nutrient is ONLY for applying a value the user explicitly gives you, or fixing a name/category/description typo — never for numbers you found yourself.

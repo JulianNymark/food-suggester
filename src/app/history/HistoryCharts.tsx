@@ -107,6 +107,48 @@ const TREND_SLUGS = [
   "potassium",
 ];
 
+// Curated set for the radar — essential micronutrients with established RDIs.
+// Macros are excluded (the stacked bar chart covers them). Kept to 8 so the
+// radar stays readable on mobile.
+const RADAR_SLUGS = [
+  "iron",
+  "zinc",
+  "calcium",
+  "vitamin_c",
+  "vitamin_a",
+  "vitamin_b12",
+  "vitamin_d",
+  "folate",
+];
+
+// Short display labels for the radar — avoids long names like
+// "Polyunsaturated fat 18:3 (alpha-linolenic acid)" crowding the chart.
+const RADAR_LABELS: Record<string, string> = {
+  iron: "Iron",
+  zinc: "Zinc",
+  calcium: "Calcium",
+  vitamin_c: "Vit C",
+  vitamin_a: "Vit A",
+  vitamin_b12: "B12",
+  vitamin_d: "Vit D",
+  folate: "Folate",
+  magnesium: "Magnesium",
+  selenium: "Selenium",
+  iodine: "Iodine",
+  potassium: "Potassium",
+  thiamin: "B1",
+  riboflavin: "B2",
+  niacin: "B3",
+  vitamin_b6: "B6",
+  vitamin_e: "Vit E",
+  vitamin_k: "Vit K",
+  choline: "Choline",
+  phosphorus: "Phosphorus",
+  copper: "Copper",
+  manganese: "Manganese",
+  molybdenum: "Molybdenum",
+};
+
 const CELL_W = 22;
 const LEFT_PAD = 30;
 const TOP_PAD = 15;
@@ -343,10 +385,13 @@ function CalendarHeatmap({
       {
         label: "Calories",
         data: allDays,
-        backgroundColor: (ctx: { raw: { calories: number } }) => {
-          const cal = ctx.raw.calories;
-          if (cal === 0) return "oklch(0.92 0.003 100)";
-          const intensity = cal / maxCal;
+        backgroundColor: (ctx: { raw: { calories: number; meals: number } }) => {
+          const { calories: cal, meals } = ctx.raw;
+          if (meals === 0) return "oklch(0.92 0.003 100)";
+          // Any day with ≥1 meal gets at least the weakest discernible green,
+          // even if energy is 0 (e.g. a water-only day). The minimum intensity
+          // keeps it visually distinct from meal-less days.
+          const intensity = Math.max(0.12, cal / maxCal);
           const l = 0.85 - intensity * 0.4;
           const c = 0.05 + intensity * 0.15;
           return `oklch(${l} ${c} 145)`;
@@ -552,17 +597,79 @@ function CalendarHeatmap({
 
 // ---- Trend charts ----
 
-function TrendCharts({ days }: { days: DayData[] }) {
-  // Macros stacked bar
-  const macroLabels = days.map((d) => shortDate(d.date));
+// Bin daily data into larger chunks for readability at wide ranges.
+// 7d/30d: no binning (daily). 90d: weekly bins. 365d: monthly bins.
+function binDays(days: DayData[], range: "7" | "30" | "90" | "365"): { label: string; days: DayData[] }[] {
+  if (range === "7" || range === "30") {
+    return days.map((d) => ({ label: shortDate(d.date), days: [d] }));
+  }
+  // For 90d: group by ISO week (Mon–Sun). For 365d: group by calendar month.
+  const bins: { label: string; days: DayData[] }[] = [];
+  if (range === "90") {
+    let current: DayData[] = [];
+    let currentWeekStart = "";
+    for (const d of days) {
+      const date = new Date(d.date + "T12:00:00Z");
+      const dow = date.getUTCDay();
+      const offset = dow === 0 ? -6 : 1 - dow;
+      const monday = new Date(date);
+      monday.setUTCDate(date.getUTCDate() + offset);
+      const weekStart = monday.toISOString().slice(0, 10);
+      if (weekStart !== currentWeekStart && current.length > 0) {
+        bins.push({ label: shortDate(current[0].date), days: current });
+        current = [];
+      }
+      currentWeekStart = weekStart;
+      current.push(d);
+    }
+    if (current.length > 0) bins.push({ label: shortDate(current[0].date), days: current });
+  } else {
+    // 365d: monthly bins
+    let current: DayData[] = [];
+    let currentMonth = "";
+    for (const d of days) {
+      const month = d.date.slice(0, 7); // YYYY-MM
+      if (month !== currentMonth && current.length > 0) {
+        const m = new Date(current[0].date + "T12:00:00Z");
+        bins.push({ label: m.toLocaleDateString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" }), days: current });
+        current = [];
+      }
+      currentMonth = month;
+      current.push(d);
+    }
+    if (current.length > 0) {
+      const m = new Date(current[0].date + "T12:00:00Z");
+      bins.push({ label: m.toLocaleDateString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" }), days: current });
+    }
+  }
+  return bins;
+}
+
+function TrendCharts({ days, range }: { days: DayData[]; range: "7" | "30" | "90" | "365" }) {
+  const bins = useMemo(() => binDays(days, range), [days, range]);
+
+  // Aggregate each bin into a single "average day" for charts.
+  // Bars show avg grams per day; line shows avg % RDI per day; radar shows avg % RDI.
+  const binLabels = bins.map((b) => b.label);
   const macroBySlug = (slug: string) =>
-    days.map((d) => {
-      const n = d.nutrients.find((nn) => nn.slug === slug);
-      return Math.round((n?.amount ?? 0) * 10) / 10;
+    bins.map((b) => {
+      const total = b.days.reduce((sum, d) => {
+        const n = d.nutrients.find((nn) => nn.slug === slug);
+        return sum + (n?.amount ?? 0);
+      }, 0);
+      return Math.round((total / b.days.length) * 10) / 10;
+    });
+  const trendBySlug = (slug: string) =>
+    bins.map((b) => {
+      const matching = b.days
+        .map((d) => d.nutrients.find((nn) => nn.slug === slug))
+        .filter((n): n is DayNutrient => n != null && n.pct != null);
+      if (matching.length === 0) return 0;
+      return Math.round(matching.reduce((s, n) => s + (n.pct ?? 0), 0) / matching.length);
     });
 
   const macroData = {
-    labels: macroLabels,
+    labels: binLabels,
     datasets: [
       {
         label: "Protein",
@@ -600,16 +707,9 @@ function TrendCharts({ days }: { days: DayData[] }) {
     plugins: { legend: { labels: { font: { size: 11 } } } },
   };
 
-  // % RDI line chart
-  const trendLabels = days.map((d) => shortDate(d.date));
-  const trendBySlug = (slug: string) =>
-    days.map((d) => {
-      const n = d.nutrients.find((nn) => nn.slug === slug);
-      return n?.pct != null ? Math.round(n.pct) : 0;
-    });
-
+  // % RDI line chart — full width, with legend
   const trendData = {
-    labels: trendLabels,
+    labels: binLabels,
     datasets: TREND_SLUGS.map((slug) => ({
       label: slug.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
       data: trendBySlug(slug),
@@ -630,38 +730,44 @@ function TrendCharts({ days }: { days: DayData[] }) {
         ticks: { font: { size: 11 } },
       },
     },
-    plugins: { legend: { display: false } },
+    plugins: {
+      legend: {
+        display: true,
+        position: "bottom" as const,
+        labels: {
+          font: { size: 10 },
+          boxWidth: 12,
+          boxHeight: 12,
+          padding: 8,
+        },
+      },
+    },
   };
 
-  // Radar — avg % RDI
-  const radarSums = new Map<
-    string,
-    { name: string; totalPct: number; count: number }
-  >();
-  for (const d of days) {
-    for (const n of d.nutrients) {
-      if (n.pct == null) continue;
-      const cur = radarSums.get(n.slug);
-      if (cur) {
-        cur.totalPct += n.pct;
-        cur.count++;
-      } else radarSums.set(n.slug, { name: n.name, totalPct: n.pct, count: 1 });
-    }
-  }
-  const radarItems = [...radarSums.values()]
-    .map((s) => ({
-      nutrient: s.name,
-      avgPct: Math.round(s.totalPct / s.count),
-    }))
-    .sort((a, b) => a.avgPct - b.avgPct)
-    .slice(0, 12);
+  // Radar — essential micronutrients only (macros covered by bar chart).
+  // Uses the curated RADAR_SLUGS set + short labels for readability.
+  // Averages across all days in the range (not per-bin).
+  const radarItems = RADAR_SLUGS.map((slug) => {
+    const matching = days
+      .map((d) => d.nutrients.find((n) => n.slug === slug))
+      .filter((n): n is DayNutrient => n != null && n.pct != null);
+    if (matching.length === 0) return null;
+    const avgPct = Math.round(
+      matching.reduce((sum, n) => sum + (n.pct ?? 0), 0) / matching.length,
+    );
+    return {
+      slug,
+      label: RADAR_LABELS[slug] ?? matching[0].name,
+      avgPct,
+    };
+  }).filter((x): x is { slug: string; label: string; avgPct: number } => x != null);
 
   const radarData = {
-    labels: radarItems.map((r) => r.nutrient),
+    labels: radarItems.map((r) => r.label),
     datasets: [
       {
         label: "Avg % RDI",
-        data: radarItems.map((r) => r.avgPct),
+        data: radarItems.map((r) => Math.min(100, r.avgPct)),
         borderColor: "oklch(0.55 0.18 145)",
         backgroundColor: "oklch(0.55 0.18 145 / 0.25)",
         borderWidth: 1.5,
@@ -678,7 +784,7 @@ function TrendCharts({ days }: { days: DayData[] }) {
         max: 100,
         grid: { color: "oklch(0.92 0.005 100)" },
         angleLines: { color: "oklch(0.92 0.005 100)" },
-        pointLabels: { font: { size: 10 } },
+        pointLabels: { font: { size: 11 } },
         ticks: { display: false },
       },
     },
@@ -686,7 +792,7 @@ function TrendCharts({ days }: { days: DayData[] }) {
   };
 
   return (
-    <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+    <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
       <div>
         <h3
           style={{
@@ -697,7 +803,7 @@ function TrendCharts({ days }: { days: DayData[] }) {
         >
           Macros per day (g)
         </h3>
-        <div style={{ height: 200 }}>
+        <div style={{ height: 220 }}>
           <Chart type="bar" data={macroData} options={macroOptions} />
         </div>
       </div>
@@ -711,7 +817,7 @@ function TrendCharts({ days }: { days: DayData[] }) {
         >
           % RDI trends
         </h3>
-        <div style={{ height: 200 }}>
+        <div style={{ height: 260 }}>
           <Chart type="line" data={trendData} options={trendOptions} />
         </div>
       </div>
@@ -723,9 +829,9 @@ function TrendCharts({ days }: { days: DayData[] }) {
             color: "var(--muted)",
           }}
         >
-          Avg % RDI coverage
+          Avg % RDI — key micronutrients
         </h3>
-        <div style={{ height: 240 }}>
+        <div style={{ height: 280 }}>
           <Chart type="radar" data={radarData} options={radarOptions} />
         </div>
       </div>
@@ -988,7 +1094,7 @@ export function HistoryCharts({
   const todayStr = todayInTimezone(tz);
   const [view, setView] = useState<"heatmap" | "daily" | "trends">("daily");
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
-  const [trendRange, setTrendRange] = useState<"7" | "30">("7");
+  const [trendRange, setTrendRange] = useState<"7" | "30" | "90" | "365">("7");
 
   const dayMeals = useMemo(
     () =>
@@ -1004,8 +1110,29 @@ export function HistoryCharts({
   );
 
   const trendDays = useMemo(() => {
-    const count = trendRange === "7" ? 7 : 30;
-    return heatmapDays.slice(-count);
+    const count = trendRange === "7" ? 7 : trendRange === "30" ? 30 : trendRange === "90" ? 90 : 365;
+    const sliced = heatmapDays.slice(-count);
+    // Fill in missing days as zero-data entries so gaps are visible on the
+    // timeline rather than silently skipped. The heatmapDays from the server
+    // only contains days that have meals — missing days are real zero-intake
+    // days and should show as gaps on the charts.
+    if (sliced.length === 0) return sliced;
+    const byDate = new Map(sliced.map((d) => [d.date, d]));
+    const result: DayData[] = [];
+    const last = sliced[sliced.length - 1].date;
+    const start = new Date(last + "T12:00:00Z");
+    for (let i = count - 1; i >= 0; i--) {
+      const d = new Date(start);
+      d.setUTCDate(d.getUTCDate() - i);
+      const dateStr = d.toISOString().slice(0, 10);
+      const existing = byDate.get(dateStr);
+      if (existing) {
+        result.push(existing);
+      } else {
+        result.push({ date: dateStr, meals: 0, nutrients: [] });
+      }
+    }
+    return result;
   }, [heatmapDays, trendRange]);
 
   const viewButtons = (
@@ -1044,7 +1171,7 @@ export function HistoryCharts({
       <div>
         {viewButtons}
         <div style={{ display: "flex", gap: 6, marginBottom: 16 }}>
-          {(["7", "30"] as const).map((r) => (
+          {(["7", "30", "90", "365"] as const).map((r) => (
             <button
               key={r}
               type="button"
@@ -1059,11 +1186,11 @@ export function HistoryCharts({
                   : {}
               }
             >
-              {r} days
+              {r === "365" ? "1y" : `${r}d`}
             </button>
           ))}
         </div>
-        <TrendCharts days={trendDays} />
+        <TrendCharts days={trendDays} range={trendRange} />
       </div>
     );
   }

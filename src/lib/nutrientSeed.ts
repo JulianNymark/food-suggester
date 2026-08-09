@@ -69,6 +69,15 @@ export type NutrientSeedRow = {
   // toward hard_pct. Lower = redden sooner, for nutrients with no safe/needed
   // intake where even a little should read as "watch this" (added sugars: 10).
   rdi_ceiling_soft_pct: number | null;
+  // How long the body can sustain normal function without intake before
+  // deficiency symptoms begin. Drives rolling-average gap computation:
+  // macros = 1 (daily need), short-storage water-soluble vitamins = 7-14,
+  // medium-storage = 30, long-storage (fat-soluble, B12, iron) = 90-365.
+  // NULL = unknown (treated as 1 = today only). Sources: Merck Manual
+  // (Professional, updated Jun 2026) for the weeks/months vs >1year split;
+  // Wellyme (2024, cross-referenced) for per-vitamin storage durations;
+  // ScienceDirect/nutrola.app for mineral depletion timelines.
+  storage_days: number | null;
 };
 
 const FDA_DV_URL =
@@ -113,6 +122,7 @@ function flat(
   rdi_kind: NutrientSeedRow["rdi_kind"] = "target",
   rdi_ceiling_hard_pct: number | null = null,
   rdi_ceiling_soft_pct: number | null = null,
+  storage_days: number | null = null,
 ): NutrientSeedRow {
   return {
     slug,
@@ -131,6 +141,7 @@ function flat(
     rdi_kind,
     rdi_ceiling_hard_pct,
     rdi_ceiling_soft_pct,
+    storage_days,
   };
 }
 
@@ -139,6 +150,8 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
   // per NASEM. Flat rdi_value kept as the 2000-kcal-reference DV fallback
   // for when a TDEE can't be computed at all. See effectiveRdi() in
   // meals.ts for how pct_kcal is converted to grams using the user's TDEE.
+  // storage_days = 1 for ALL macros — the body doesn't store them beyond
+  // a single day's energy need. You need energy/protein/carbs/fat every day.
   {
     slug: "carbohydrate",
     name: "Carbohydrate",
@@ -156,6 +169,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
     rdi_ceiling_soft_pct: null,
+    storage_days: 1,
   },
   {
     slug: "fat",
@@ -174,6 +188,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
     rdi_ceiling_soft_pct: null,
+    storage_days: 1,
   },
   {
     slug: "protein",
@@ -192,8 +207,9 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
     rdi_ceiling_soft_pct: null,
+    storage_days: 1,
   },
-  flat("fiber", "Fiber", "g", "macro", "Indigestible carbs — gut health, fullness, blood sugar.", 28),
+  flat("fiber", "Fiber", "g", "macro", "Indigestible carbs — gut health, fullness, blood sugar.", 28, "target", null, null, 1),
   // Added sugars — the headline "sugar" metric shown in the macro list. FDA
   // Daily Value is a 50g ceiling (sugars added during processing/prep +
   // syrups/honey/concentrated juices; excludes natural sugars in whole
@@ -211,6 +227,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     "ceiling",
     null, // hard_pct: generic default (150)
     10, // soft_pct: gradient starts at 10% — no safe/needed intake, so even a little should read as "watch this"
+    1,
   ),
   // Total sugars (natural + added) deliberately has NO seeded RDI, and this
   // isn't just "no number exists yet" — it's that the number would be
@@ -244,11 +261,16 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_kind: "ceiling",
     rdi_ceiling_hard_pct: null,
     rdi_ceiling_soft_pct: null,
+    storage_days: 1,
   },
 
   // ---- iron: the one mineral where flat-DV-for-everyone is badly wrong
   // (DV uses the higher, female, RDA — a man using it overstates his
   // target by >2x). Gendered split verified live this session.
+  // storage_days = 90: liver/spleen/marrow stores last months to years (men
+  // ~1-2yr, menstruating women months), but a 90-day rolling window captures
+  // persistent low intake before stores are fully depleted. Merck Manual:
+  // iron deficiency develops in 3 stages over weeks-months.
   {
     slug: "iron",
     name: "Iron",
@@ -266,6 +288,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
     rdi_ceiling_soft_pct: null,
+    storage_days: 90,
   },
 
   // Total water (food + beverages) — NASEM/IOM 2004 Adequate Intake,
@@ -273,6 +296,8 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
   // TOTAL water including drinks, not just food moisture — an ingredient
   // log will typically show low % here since it doesn't capture what you
   // drank separately; that's expected, not a bug.
+  // storage_days = 1: water balance is daily — excess is excreted within
+  // hours, dehydration onset is within 1-2 days.
   {
     slug: "water",
     name: "Water",
@@ -290,44 +315,59 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
     rdi_ceiling_soft_pct: null,
+    storage_days: 1,
   },
 
   // ---- everything else: flat unisex DV, straight from the FDA table.
   // Good general-adult defaults; agent can reevaluate for a gendered split
   // on request (now cheap thanks to batch extraction).
-  flat("sodium", "Sodium", "mg", "mineral", "Salt — regulates fluids, blood pressure.", 2300, "ceiling"),
-  flat("calcium", "Calcium", "mg", "mineral", "Bones, teeth, muscle function.", 1300),
-  flat("magnesium", "Magnesium", "mg", "mineral", "Muscle + nerve function, energy production.", 420),
-  flat("potassium", "Potassium", "mg", "mineral", "Fluid balance, heart rhythm, muscle contractions.", 4700),
-  flat("zinc", "Zinc", "mg", "mineral", "Immune system, wound healing, taste/smell.", 11),
-  flat("copper", "Copper", "mg", "mineral", "Iron absorption, nerve function.", 0.9),
-  flat("selenium", "Selenium", "µg", "mineral", "Antioxidant, thyroid function.", 55),
-  flat("phosphorus", "Phosphorus", "mg", "mineral", "Bones, teeth, energy storage.", 1250),
-  flat("manganese", "Manganese", "mg", "mineral", "Bone formation, metabolism, antioxidant.", 2.3),
-  flat("iodine", "Iodine", "µg", "mineral", "Thyroid hormones, metabolism.", 150),
-  flat("molybdenum", "Molybdenum", "µg", "mineral", "Enzyme cofactor — breaks down toxins.", 45),
-  flat("chromium", "Chromium", "µg", "mineral", "Insulin sensitivity, blood sugar.", 35),
-  flat("chloride", "Chloride", "mg", "mineral", "Fluid balance, stomach acid.", 2300),
+  // Storage durations from Merck Manual (Professional, Jun 2026) + Wellyme
+  // (2024) + ScienceDirect mineral depletion literature:
+  //   - Electrolytes (sodium, potassium, chloride): 1 day — excreted daily,
+  //     no meaningful storage.
+  //   - Short-storage water-soluble vitamins (B1: 4-10d, B2/B3/B6: 2-6wk,
+  //     C: 2-6wk, biotin: ~14d): 7-14 days.
+  //   - Medium-storage (folate: 3-4mo, vitamin D/E/K: months, iodine: wk-mo,
+  //     calcium/magnesium/zinc: wk-mo): 30 days.
+  //   - Long-storage (vitamin A: 1-2yr, B12: 3-5yr): 90 days — a 90-day
+  //     rolling window captures persistent low intake without requiring
+  //     a full year+ of data.
+  flat("sodium", "Sodium", "mg", "mineral", "Salt — regulates fluids, blood pressure.", 2300, "ceiling", null, null, 1),
+  flat("calcium", "Calcium", "mg", "mineral", "Bones, teeth, muscle function.", 1300, "target", null, null, 30),
+  flat("magnesium", "Magnesium", "mg", "mineral", "Muscle + nerve function, energy production.", 420, "target", null, null, 14),
+  flat("potassium", "Potassium", "mg", "mineral", "Fluid balance, heart rhythm, muscle contractions.", 4700, "target", null, null, 1),
+  flat("zinc", "Zinc", "mg", "mineral", "Immune system, wound healing, taste/smell.", 11, "target", null, null, 14),
+  flat("copper", "Copper", "mg", "mineral", "Iron absorption, nerve function.", 0.9, "target", null, null, 14),
+  flat("selenium", "Selenium", "µg", "mineral", "Antioxidant, thyroid function.", 55, "target", null, null, 14),
+  flat("phosphorus", "Phosphorus", "mg", "mineral", "Bones, teeth, energy storage.", 1250, "target", null, null, 30),
+  flat("manganese", "Manganese", "mg", "mineral", "Bone formation, metabolism, antioxidant.", 2.3, "target", null, null, 14),
+  flat("iodine", "Iodine", "µg", "mineral", "Thyroid hormones, metabolism.", 150, "target", null, null, 30),
+  flat("molybdenum", "Molybdenum", "µg", "mineral", "Enzyme cofactor — breaks down toxins.", 45, "target", null, null, 14),
+  flat("chromium", "Chromium", "µg", "mineral", "Insulin sensitivity, blood sugar.", 35, "target", null, null, 14),
+  flat("chloride", "Chloride", "mg", "mineral", "Fluid balance, stomach acid.", 2300, "target", null, null, 1),
 
-  flat("vitamin_c", "Vitamin C", "mg", "vitamin", "Immune function, antioxidant, iron absorption.", 90),
-  flat("vitamin_a", "Vitamin A", "µg", "vitamin", "Vision, immune system, skin.", 900),
-  flat("vitamin_d", "Vitamin D", "µg", "vitamin", "Calcium absorption, bone health, immunity.", 20),
-  flat("vitamin_b12", "Vitamin B12", "µg", "vitamin", "Nerve function, red blood cells, DNA.", 2.4),
-  flat("folate", "Folate", "µg", "vitamin", "Cell division, DNA — critical in pregnancy.", 400),
-  flat("vitamin_b6", "Vitamin B6", "mg", "vitamin", "Brain development, amino acid metabolism.", 1.7),
-  flat("riboflavin", "Riboflavin (B2)", "mg", "vitamin", "Energy production, skin/eye health.", 1.3),
-  flat("thiamin", "Thiamin (B1)", "mg", "vitamin", "Energy from carbs, nerve function.", 1.2),
-  flat("vitamin_e", "Vitamin E", "mg", "vitamin", "Antioxidant — protects cells.", 15),
-  flat("vitamin_k", "Vitamin K", "µg", "vitamin", "Blood clotting, bone health.", 120),
-  flat("niacin", "Niacin (B3)", "mg", "vitamin", "Energy from food, skin/nervous system.", 16),
-  flat("choline", "Choline", "mg", "other", "Brain/nervous system, liver function.", 550),
-  flat("pantothenic_acid", "Pantothenic acid (B5)", "mg", "vitamin", "Energy metabolism, hormone synthesis.", 5),
-  flat("biotin", "Biotin", "µg", "vitamin", "Metabolism of fats, carbs, and protein.", 30),
+  // Vitamins — water-soluble (short storage): B1 4-10d → 7, B2/B3/B6 2-6wk → 14,
+  // C 2-6wk → 14, pantothenic acid/biotin ~14d → 14.
+  flat("vitamin_c", "Vitamin C", "mg", "vitamin", "Immune function, antioxidant, iron absorption.", 90, "target", null, null, 14),
+  // Fat-soluble (long storage): A 1-2yr → 90, D/E/K months → 30.
+  flat("vitamin_a", "Vitamin A", "µg", "vitamin", "Vision, immune system, skin.", 900, "target", null, null, 90),
+  flat("vitamin_d", "Vitamin D", "µg", "vitamin", "Calcium absorption, bone health, immunity.", 20, "target", null, null, 30),
+  flat("vitamin_b12", "Vitamin B12", "µg", "vitamin", "Nerve function, red blood cells, DNA.", 2.4, "target", null, null, 90),
+  flat("folate", "Folate", "µg", "vitamin", "Cell division, DNA — critical in pregnancy.", 400, "target", null, null, 30),
+  flat("vitamin_b6", "Vitamin B6", "mg", "vitamin", "Brain development, amino acid metabolism.", 1.7, "target", null, null, 14),
+  flat("riboflavin", "Riboflavin (B2)", "mg", "vitamin", "Energy production, skin/eye health.", 1.3, "target", null, null, 14),
+  flat("thiamin", "Thiamin (B1)", "mg", "vitamin", "Energy from carbs, nerve function.", 1.2, "target", null, null, 7),
+  flat("vitamin_e", "Vitamin E", "mg", "vitamin", "Antioxidant — protects cells.", 15, "target", null, null, 30),
+  flat("vitamin_k", "Vitamin K", "µg", "vitamin", "Blood clotting, bone health.", 120, "target", null, null, 30),
+  flat("niacin", "Niacin (B3)", "mg", "vitamin", "Energy from food, skin/nervous system.", 16, "target", null, null, 14),
+  flat("choline", "Choline", "mg", "other", "Brain/nervous system, liver function.", 550, "target", null, null, 14),
+  flat("pantothenic_acid", "Pantothenic acid (B5)", "mg", "vitamin", "Energy metabolism, hormone synthesis.", 5, "target", null, null, 14),
+  flat("biotin", "Biotin", "µg", "vitamin", "Metabolism of fats, carbs, and protein.", 30, "target", null, null, 14),
   // 200, not the 150 default: current Dietary Guidelines dropped the strict
   // numeric cholesterol limit (weaker evidence for direct dietary harm than
   // satfat/sodium/added sugar) — still worth watching, less urgent to redden.
-  flat("cholesterol", "Cholesterol", "mg", "other", "Waxy substance — dietary cholesterol impacts blood cholesterol.", 300, "ceiling", 200),
-  flat("sfa_total", "Saturated fat", "g", "other", "Solid fats — raise LDL cholesterol.", 20, "ceiling"),
+  flat("cholesterol", "Cholesterol", "mg", "other", "Waxy substance — dietary cholesterol impacts blood cholesterol.", 300, "ceiling", 200, null, 1),
+  flat("sfa_total", "Saturated fat", "g", "other", "Solid fats — raise LDL cholesterol.", 20, "ceiling", null, null, 1),
 
   // Trans fat has NO numeric RDI anywhere (not on the FDA DV table, no
   // NASEM DRI — see nutrients.ts) but it's unambiguously a "minimize this"
@@ -353,6 +393,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     // so even modest overage should read as urgent, not a slow gradient.
     rdi_ceiling_hard_pct: 110,
     rdi_ceiling_soft_pct: null,
+    storage_days: 1,
   },
 
   // ---- the two essential fatty acids with a real NASEM/IOM Adequate
@@ -360,6 +401,8 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
   // else in the fat breakdown (mufa_total, pufa_total, and every other
   // individual acid mapped in nutrients.ts) has no established DRI —
   // deliberately left unseeded rather than guessing.
+  // storage_days = 14: essential fatty acids are incorporated into cell
+  // membranes; deficiency develops over weeks (Merck Manual).
   {
     slug: "pufa_18_2",
     name: "Polyunsaturated fat 18:2 (linoleic acid)",
@@ -377,6 +420,7 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
     rdi_ceiling_soft_pct: null,
+    storage_days: 14,
   },
   {
     slug: "pufa_18_3",
@@ -395,5 +439,6 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_kind: "target",
     rdi_ceiling_hard_pct: null,
     rdi_ceiling_soft_pct: null,
+    storage_days: 14,
   },
 ];
