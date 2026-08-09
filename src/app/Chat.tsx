@@ -57,17 +57,28 @@ function summarizeResult(r: unknown): string {
   if ("ok" in obj) return "ok";
   if ("total" in obj) return `${obj.total} nutrients (${obj.with_rdi ?? "?"} with RDI)`;
   if ("preferences" in obj) return obj.preferences ? "set" : "none";
+  if ("review" in obj) {
+    const rv = obj.review as {
+      ingredient?: { name?: string };
+      usda_candidates?: unknown[];
+      web_results?: unknown[];
+    };
+    const name = rv.ingredient?.name ?? "ingredient";
+    const usda = rv.usda_candidates?.length ?? 0;
+    const web = rv.web_results?.length ?? 0;
+    return `reviewed "${name}" — ${usda} USDA ${usda === 1 ? "query" : "queries"}, ${web} web results`;
+  }
   return JSON.stringify(r).slice(0, 120);
 }
 
 function TranscriptList({ entries }: { entries: TranscriptEntry[] }) {
   return (
-    <ul style={{ marginTop: 4, paddingLeft: 16 }}>
+    <ul style={{ marginTop: 4, paddingLeft: 16, overflowWrap: "anywhere", minWidth: 0 }}>
       {entries.map((t, j) => (
-        <li key={j}>
+        <li key={j} style={{ overflowWrap: "anywhere" }}>
           <code>{t.tool}</code>
           {" → "}
-          <span style={{ color: t.ok ? "inherit" : "var(--warning)" }}>
+          <span style={{ color: t.ok ? "inherit" : "var(--warning)", overflowWrap: "anywhere" }}>
             {summarizeResult(t.result)}
           </span>
         </li>
@@ -250,6 +261,8 @@ export function Chat() {
             style={{
               alignSelf: t.role === "user" ? "flex-end" : "flex-start",
               maxWidth: "85%",
+              minWidth: 0,
+              overflowWrap: "anywhere",
               background: t.role === "user" ? "var(--primary)" : "var(--card)",
               color: t.role === "user" ? "var(--primary-foreground)" : "var(--foreground)",
               border: "1px solid var(--border)",
