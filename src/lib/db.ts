@@ -182,263 +182,248 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_user ON llm_usage (user_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage (created_at);
 CREATE INDEX IF NOT EXISTS idx_chat_turns_user ON chat_turns (user_id, id);
 CREATE INDEX IF NOT EXISTS idx_chat_turns_pending ON chat_turns (user_id, status) WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version    INTEGER PRIMARY KEY,
+  description TEXT NOT NULL,
+  applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
 `;
 
-function migrate(db: Database.Database) {
-  const cols = db
-    .prepare(`PRAGMA table_info(users)`)
-    .all() as { name: string }[];
-  const has = new Set(cols.map((c) => c.name));
-  if (!has.has("password_hash")) {
-    db.exec(`ALTER TABLE users ADD COLUMN password_hash TEXT`);
-    db.exec(`UPDATE users SET password_hash = '!:unset' WHERE password_hash IS NULL`);
+// ─── Migration system ───────────────────────────────────────────────
+// Tracked, numbered migrations (Flyway-style). Each migration runs exactly
+// once — recorded in schema_migrations — and is never re-run, even if its
+// internal guard condition would match again. This replaces the old
+// approach of idempotent if-statements that ran every boot and could be
+// re-triggered by future code changes.
+//
+// Rules (see coddy.tech/docs/sqlite/migrations, adhdecode.com, Flyway):
+//   1. Migrations are numbered consecutively starting at 1. No gaps.
+//   2. Each runs inside a transaction with the schema_migrations INSERT.
+//   3. NEVER edit a shipped migration. Add a new one.
+//   4. One migration per logical change.
+//   5. The up() function keeps an internal idempotency check (e.g. column
+//      exists?) as a bootstrap safety net for existing DBs that have the
+//      change already applied but no schema_migrations table yet. After
+//      the first run, the tracking table is the sole gatekeeper.
+//
+// To add a new migration:
+//   1. Increment the version number (next = MIGRATIONS.length + 1)
+//   2. Add it to the MIGRATIONS array below
+//   3. Never reuse a version number
+type Migration = {
+  version: number;
+  description: string;
+  up: (db: Database.Database) => void;
+};
+
+function runMigrations(db: Database.Database, migrations: Migration[]): void {
+  const applied = new Set(
+    db.prepare(`SELECT version FROM schema_migrations`).all().map((r: any) => r.version),
+  );
+  let ran = 0;
+  for (const m of migrations) {
+    if (applied.has(m.version)) continue;
+    const txn = db.transaction(() => {
+      m.up(db);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, description) VALUES (?, ?)`,
+      ).run(m.version, m.description);
+    });
+    txn();
+    console.log(`[db] migration ${m.version} applied: ${m.description}`);
+    ran++;
   }
-  if (!has.has("public_id")) {
-    db.exec(`ALTER TABLE users ADD COLUMN public_id TEXT`);
-    // Backfill existing rows with fresh opaque ids. Retry on the (astronomically
-    // unlikely) UNIQUE collision so a backfill never partial-fails.
-    const rows = db.prepare(`SELECT id FROM users WHERE public_id IS NULL`).all() as { id: number }[];
-    const upd = db.prepare(`UPDATE users SET public_id = ? WHERE id = ? AND public_id IS NULL`);
-    for (const row of rows) {
-      for (;;) {
-        try {
-          upd.run(newPublicId(), row.id);
-          break;
-        } catch {
-          // collision — try another
-        }
+  if (ran > 0) {
+    console.log(`[db] ${ran} migration${ran === 1 ? "" : "s"} applied (now at version ${migrations.length})`);
+  } else {
+    console.log(`[db] migrations up to date (${migrations.length} applied, latest version ${migrations.length})`);
+  }
+}
+
+const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    description: "users: add password_hash column",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
+      if (!new Set(cols.map((c) => c.name)).has("password_hash")) {
+        db.exec(`ALTER TABLE users ADD COLUMN password_hash TEXT`);
+        db.exec(`UPDATE users SET password_hash = '!:unset' WHERE password_hash IS NULL`);
       }
-    }
-    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_public_id ON users(public_id)`);
-  }
-  const settingsCols = db
-    .prepare(`PRAGMA table_info(settings)`)
-    .all() as { name: string }[];
-  const settingsHas = new Set(settingsCols.map((c) => c.name));
-  if (!settingsHas.has("max_users")) {
-    db.exec(`ALTER TABLE settings ADD COLUMN max_users INTEGER NOT NULL DEFAULT 25`);
-  }
+    },
+  },
+  {
+    version: 2,
+    description: "users: add public_id column + backfill",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
+      if (!new Set(cols.map((c) => c.name)).has("public_id")) {
+        db.exec(`ALTER TABLE users ADD COLUMN public_id TEXT`);
+        const rows = db.prepare(`SELECT id FROM users WHERE public_id IS NULL`).all() as { id: number }[];
+        const upd = db.prepare(`UPDATE users SET public_id = ? WHERE id = ? AND public_id IS NULL`);
+        for (const row of rows) {
+          for (;;) {
+            try { upd.run(newPublicId(), row.id); break; } catch { /* collision — retry */ }
+          }
+        }
+        db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_public_id ON users(public_id)`);
+      }
+    },
+  },
+  {
+    version: 3,
+    description: "settings: add max_users column",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(settings)`).all() as { name: string }[];
+      if (!new Set(cols.map((c) => c.name)).has("max_users")) {
+        db.exec(`ALTER TABLE settings ADD COLUMN max_users INTEGER NOT NULL DEFAULT 25`);
+      }
+    },
+  },
+  {
+    version: 4,
+    description: "nutrients: add RDI metadata columns (description, per_kg, gendered, AMDR, kind, ceiling_pct)",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(nutrients)`).all() as { name: string }[];
+      const has = new Set(cols.map((c) => c.name));
+      const addIfMissing = (name: string, sql: string) => { if (!has.has(name)) db.exec(sql); };
+      addIfMissing("description", `ALTER TABLE nutrients ADD COLUMN description TEXT`);
+      addIfMissing("rdi_per_kg_value", `ALTER TABLE nutrients ADD COLUMN rdi_per_kg_value REAL`);
+      addIfMissing("rdi_value_male", `ALTER TABLE nutrients ADD COLUMN rdi_value_male REAL`);
+      addIfMissing("rdi_value_female", `ALTER TABLE nutrients ADD COLUMN rdi_value_female REAL`);
+      addIfMissing("rdi_pct_kcal_min", `ALTER TABLE nutrients ADD COLUMN rdi_pct_kcal_min REAL`);
+      addIfMissing("rdi_pct_kcal_max", `ALTER TABLE nutrients ADD COLUMN rdi_pct_kcal_max REAL`);
+      addIfMissing("rdi_kind", `ALTER TABLE nutrients ADD COLUMN rdi_kind TEXT NOT NULL DEFAULT 'target'`);
+      addIfMissing("rdi_ceiling_hard_pct", `ALTER TABLE nutrients ADD COLUMN rdi_ceiling_hard_pct REAL`);
+      addIfMissing("rdi_ceiling_soft_pct", `ALTER TABLE nutrients ADD COLUMN rdi_ceiling_soft_pct REAL`);
+    },
+  },
+  {
+    version: 5,
+    description: "ingredients: add verification columns (status, verified_at, notes)",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(ingredients)`).all() as { name: string }[];
+      const has = new Set(cols.map((c) => c.name));
+      if (!has.has("verification_status")) db.exec(`ALTER TABLE ingredients ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'auto'`);
+      if (!has.has("agent_verified_at")) db.exec(`ALTER TABLE ingredients ADD COLUMN agent_verified_at TEXT`);
+      if (!has.has("verification_notes")) db.exec(`ALTER TABLE ingredients ADD COLUMN verification_notes TEXT`);
+    },
+  },
+  {
+    version: 6,
+    description: "preferences: add biometric + activity columns (weight, gender, age, height, activity_level, timezone, provider_tags)",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(preferences)`).all() as { name: string }[];
+      const has = new Set(cols.map((c) => c.name));
+      const addIfMissing = (name: string, sql: string) => { if (!has.has(name)) db.exec(sql); };
+      addIfMissing("weight_kg", `ALTER TABLE preferences ADD COLUMN weight_kg REAL`);
+      addIfMissing("gender", `ALTER TABLE preferences ADD COLUMN gender TEXT`);
+      addIfMissing("age", `ALTER TABLE preferences ADD COLUMN age INTEGER`);
+      addIfMissing("height_cm", `ALTER TABLE preferences ADD COLUMN height_cm REAL`);
+      addIfMissing("activity_level", `ALTER TABLE preferences ADD COLUMN activity_level TEXT`);
+      addIfMissing("timezone", `ALTER TABLE preferences ADD COLUMN timezone TEXT`);
+      addIfMissing("provider_tags", `ALTER TABLE preferences ADD COLUMN provider_tags TEXT`);
+    },
+  },
+  {
+    version: 7,
+    description: "preferences: add lifestyle_activity + exercise_hours_per_week + exercise_intensity columns",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(preferences)`).all() as { name: string }[];
+      const has = new Set(cols.map((c) => c.name));
+      if (!has.has("lifestyle_activity")) db.exec(`ALTER TABLE preferences ADD COLUMN lifestyle_activity TEXT`);
+      if (!has.has("exercise_hours_per_week")) db.exec(`ALTER TABLE preferences ADD COLUMN exercise_hours_per_week REAL`);
+      if (!has.has("exercise_intensity")) db.exec(`ALTER TABLE preferences ADD COLUMN exercise_intensity TEXT`);
+    },
+  },
+  {
+    version: 8,
+    description: "preferences: backfill lifestyle/exercise from old activity_level + remap intensity enum (light→easy, intense→vigorous)",
+    up: (db) => {
+      const map: Record<string, { lifestyle: string; hours: number; intensity: string }> = {
+        sedentary: { lifestyle: "sedentary", hours: 0, intensity: "easy" },
+        light: { lifestyle: "light", hours: 0, intensity: "easy" },
+        moderate: { lifestyle: "moderate", hours: 4, intensity: "moderate" },
+        active: { lifestyle: "active", hours: 7, intensity: "vigorous" },
+        very_active: { lifestyle: "active", hours: 12, intensity: "vigorous" },
+      };
+      const rows = db.prepare(`SELECT user_id, activity_level FROM preferences WHERE lifestyle_activity IS NULL`).all() as { user_id: number; activity_level: string | null }[];
+      const upd = db.prepare(`UPDATE preferences SET lifestyle_activity = ?, exercise_hours_per_week = ?, exercise_intensity = ? WHERE user_id = ? AND lifestyle_activity IS NULL`);
+      for (const row of rows) {
+        const m = map[row.activity_level ?? "sedentary"] ?? map.sedentary;
+        upd.run(m.lifestyle, m.hours, m.intensity, row.user_id);
+      }
+      db.prepare(`UPDATE preferences SET exercise_intensity = 'easy' WHERE exercise_intensity = 'light'`).run();
+      db.prepare(`UPDATE preferences SET exercise_intensity = 'vigorous' WHERE exercise_intensity = 'intense'`).run();
+    },
+  },
+  {
+    version: 9,
+    description: "meals: add local_date column + backfill from eaten_at + timezone",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(meals)`).all() as { name: string }[];
+      if (!new Set(cols.map((c) => c.name)).has("local_date")) {
+        db.exec(`ALTER TABLE meals ADD COLUMN local_date TEXT NOT NULL DEFAULT ''`);
+      }
+      const stale = db.prepare(
+        `SELECT m.id, m.eaten_at, p.timezone FROM meals m LEFT JOIN preferences p ON p.user_id = m.user_id WHERE m.local_date = ''`,
+      ).all() as { id: number; eaten_at: string; timezone: string | null }[];
+      const upd = db.prepare(`UPDATE meals SET local_date = ? WHERE id = ?`);
+      for (const row of stale) {
+        const tzName = isValidTimezone(row.timezone) ? row.timezone! : "UTC";
+        upd.run(dateInTimezone(new Date(row.eaten_at), tzName), row.id);
+      }
+    },
+  },
+  {
+    version: 10,
+    description: "nutrients: fix /kg units (move coefficient to rdi_per_kg_value, strip unit suffix)",
+    up: (db) => {
+      const bad = db.prepare(`SELECT slug, unit, rdi_value, rdi_per_kg_value FROM nutrients WHERE unit LIKE '%/kg'`).all() as { slug: string; unit: string; rdi_value: number | null; rdi_per_kg_value: number | null }[];
+      for (const row of bad) {
+        const baseUnit = row.unit.replace(/\/kg\s*$/i, "").trim();
+        let rdiValue = row.rdi_value;
+        let rdiPerKg = row.rdi_per_kg_value;
+        if (rdiPerKg == null && rdiValue != null && rdiValue > 0 && rdiValue <= 10) {
+          rdiPerKg = rdiValue;
+          rdiValue = Math.round(rdiValue * 70 * 10) / 10;
+        }
+        db.prepare(`UPDATE nutrients SET unit = ?, rdi_value = ?, rdi_per_kg_value = ? WHERE slug = ?`).run(baseUnit, rdiValue, rdiPerKg, row.slug);
+      }
+    },
+  },
+  {
+    version: 11,
+    description: "nutrients: re-categorize added_sugars→macro, sugars→other",
+    up: (db) => {
+      db.prepare(`UPDATE nutrients SET category = 'macro' WHERE slug = 'added_sugars'`).run();
+      db.prepare(`UPDATE nutrients SET category = 'other', name = 'Total sugars' WHERE slug = 'sugars'`).run();
+    },
+  },
+  {
+    version: 12,
+    description: "nutrients: bump protein RDI from 0.8 g/kg (deficiency floor) to 1.2 g/kg (2026 ISSN optimal basal)",
+    up: (db) => {
+      const old = db.prepare(`SELECT slug FROM nutrients WHERE slug = 'protein' AND rdi_per_kg_value = 0.8`).get() as { slug: string } | undefined;
+      if (old) {
+        db.prepare(`UPDATE nutrients SET rdi_per_kg_value = 1.2, rdi_value = 84 WHERE slug = 'protein'`).run();
+      }
+    },
+  },
+];
 
-  const nutrientCols = db
-    .prepare(`PRAGMA table_info(nutrients)`)
-    .all() as { name: string }[];
-  const nutrientHas = new Set(nutrientCols.map((c) => c.name));
-  if (!nutrientHas.has("description")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN description TEXT`);
-  }
-  if (!nutrientHas.has("rdi_per_kg_value")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_per_kg_value REAL`);
-  }
-  if (!nutrientHas.has("rdi_value_male")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_value_male REAL`);
-  }
-  if (!nutrientHas.has("rdi_value_female")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_value_female REAL`);
-  }
-  if (!nutrientHas.has("rdi_pct_kcal_min")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_pct_kcal_min REAL`);
-  }
-  if (!nutrientHas.has("rdi_pct_kcal_max")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_pct_kcal_max REAL`);
-  }
-  if (!nutrientHas.has("rdi_kind")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_kind TEXT NOT NULL DEFAULT 'target'`);
-  }
-  if (!nutrientHas.has("rdi_ceiling_hard_pct")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_ceiling_hard_pct REAL`);
-  }
-  if (!nutrientHas.has("rdi_ceiling_soft_pct")) {
-    db.exec(`ALTER TABLE nutrients ADD COLUMN rdi_ceiling_soft_pct REAL`);
-  }
+// NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs
+// via a migration. USDA #268 (Energy kJ) is now skipped at insert (see
+// insertUsdaNutrients) so the problem won't recur, but the existing bad
+// rows (a few `energy` values stored in kJ, plus a duplicate `energy_kj`
+// nutrient) are left for the agent to find and fix live via
+// scan_data_quality + convert_units + set_ingredient_nutrient —
+// exercising the duplicate-handling tooling. See
+// register_nutrient_overlap / scan_data_quality.
 
-  const ingredientCols = db
-    .prepare(`PRAGMA table_info(ingredients)`)
-    .all() as { name: string }[];
-  const ingredientHas = new Set(ingredientCols.map((c) => c.name));
-  if (!ingredientHas.has("verification_status")) {
-    db.exec(
-      `ALTER TABLE ingredients ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'auto'`,
-    );
-  }
-  if (!ingredientHas.has("agent_verified_at")) {
-    db.exec(`ALTER TABLE ingredients ADD COLUMN agent_verified_at TEXT`);
-  }
-  if (!ingredientHas.has("verification_notes")) {
-    db.exec(`ALTER TABLE ingredients ADD COLUMN verification_notes TEXT`);
-  }
-
-  const prefCols = db
-    .prepare(`PRAGMA table_info(preferences)`)
-    .all() as { name: string }[];
-  const prefHas = new Set(prefCols.map((c) => c.name));
-  if (!prefHas.has("weight_kg")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN weight_kg REAL`);
-  }
-  if (!prefHas.has("gender")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN gender TEXT`);
-  }
-  if (!prefHas.has("age")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN age INTEGER`);
-  }
-  if (!prefHas.has("height_cm")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN height_cm REAL`);
-  }
-  if (!prefHas.has("activity_level")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN activity_level TEXT`);
-  }
-  if (!prefHas.has("timezone")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN timezone TEXT`);
-  }
-  if (!prefHas.has("provider_tags")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN provider_tags TEXT`);
-  }
-  if (!prefHas.has("lifestyle_activity")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN lifestyle_activity TEXT`);
-  }
-  if (!prefHas.has("exercise_hours_per_week")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN exercise_hours_per_week REAL`);
-  }
-  if (!prefHas.has("exercise_intensity")) {
-    db.exec(`ALTER TABLE preferences ADD COLUMN exercise_intensity TEXT`);
-  }
-
-  // One-time backfill: map the old 5-bin activity_level (which combined
-  // daily lifestyle + structured exercise into one multiplier) into the
-  // new separated model: lifestyle_activity (daily non-exercise movement)
-  // + exercise_hours_per_week + exercise_intensity. The mapping is
-  // approximate — the old bins can't be perfectly decomposed — but it
-  // keeps existing users in a reasonable ballpark. Idempotent: only
-  // touches rows where lifestyle_activity is still NULL.
-  //
-  // Mapping (derived from tdeecalculator.org activity guide 2026):
-  //   sedentary (1.2)   → lifestyle=sedentary, 0 hrs, light
-  //   light (1.375)     → lifestyle=light, 0 hrs, light
-  //     (old "light" = walking 30min/day + 5-7k steps, NOT gym training)
-  //   moderate (1.55)   → lifestyle=moderate, 4 hrs, moderate
-  //     (old "moderate" = 3-5 days training ≈ 4 hrs at moderate intensity)
-  //   active (1.725)    → lifestyle=active, 7 hrs, intense
-  //     (old "active" = 6-7 days hard training ≈ 7 hrs at high intensity)
-  //   very_active (1.9) → lifestyle=active, 12 hrs, intense
-  //     (old "very_active" = 2x/day training or physical job + training)
-  const needsLifestyleBackfill = db
-    .prepare(`SELECT user_id, activity_level FROM preferences WHERE lifestyle_activity IS NULL`)
-    .all() as { user_id: number; activity_level: string | null }[];
-  if (needsLifestyleBackfill.length > 0) {
-    const map: Record<string, { lifestyle: string; hours: number; intensity: string }> = {
-      sedentary: { lifestyle: "sedentary", hours: 0, intensity: "light" },
-      light: { lifestyle: "light", hours: 0, intensity: "light" },
-      moderate: { lifestyle: "moderate", hours: 4, intensity: "moderate" },
-      active: { lifestyle: "active", hours: 7, intensity: "vigorous" },
-      very_active: { lifestyle: "active", hours: 12, intensity: "vigorous" },
-    };
-    const upd = db.prepare(
-      `UPDATE preferences SET lifestyle_activity = ?, exercise_hours_per_week = ?, exercise_intensity = ? WHERE user_id = ? AND lifestyle_activity IS NULL`,
-    );
-    for (const row of needsLifestyleBackfill) {
-      const m = map[row.activity_level ?? "sedentary"] ?? map.sedentary;
-      upd.run(m.lifestyle, m.hours, m.intensity, row.user_id);
-    }
-  }
-
-  // One-time enum remap: exercise_intensity values "light"→"easy" and
-  // "intense"→"vigorous" (renamed to align with the 2024 Compendium's own
-  // intensity labels). Idempotent: once remapped, the old values don't
-  // exist so the UPDATE matches nothing.
-  db.prepare(`UPDATE preferences SET exercise_intensity = 'easy' WHERE exercise_intensity = 'light'`).run();
-  db.prepare(`UPDATE preferences SET exercise_intensity = 'vigorous' WHERE exercise_intensity = 'intense'`).run();
-
-  // Backfill local_date on meals that predate the column. The calendar date
-  // is a historical fact about when the user ate the meal, computed from
-  // their current timezone preference — it does NOT change if the user later
-  // moves timezones. Idempotent: only touches rows still missing a date.
-  const mealCols = db
-    .prepare(`PRAGMA table_info(meals)`)
-    .all() as { name: string }[];
-  const mealHas = new Set(mealCols.map((c) => c.name));
-  if (!mealHas.has("local_date")) {
-    db.exec(`ALTER TABLE meals ADD COLUMN local_date TEXT NOT NULL DEFAULT ''`);
-  }
-  // Re-run every boot but the WHERE local_date = '' guard makes it a no-op
-  // once all rows are filled.
-  const staleMeals = db
-    .prepare(
-      `SELECT m.id, m.eaten_at, p.timezone
-       FROM meals m
-       LEFT JOIN preferences p ON p.user_id = m.user_id
-       WHERE m.local_date = ''`,
-    )
-    .all() as { id: number; eaten_at: string; timezone: string | null }[];
-  if (staleMeals.length > 0) {
-    const upd = db.prepare(`UPDATE meals SET local_date = ? WHERE id = ?`);
-    for (const row of staleMeals) {
-      const tzName = isValidTimezone(row.timezone) ? row.timezone! : "UTC";
-      const localDate = dateInTimezone(new Date(row.eaten_at), tzName);
-      upd.run(localDate, row.id);
-    }
-  }
-
-  // One-time fixup: a prior RDI extraction stored the per-kg coefficient
-  // (e.g. protein 0.8) in rdi_value with unit "g/kg" and rdi_per_kg_value
-  // NULL, so effectiveRdi() treated 0.8 as the flat daily total (20g meal →
-  // 2577% RDI). Strip "/kg" from the unit, move the small value into
-  // rdi_per_kg_value, and replace rdi_value with a ~70kg fallback. Idempotent
-  // — only touches rows still carrying a "/kg" unit.
-  const badUnits = db
-    .prepare(`SELECT slug, unit, rdi_value, rdi_per_kg_value FROM nutrients WHERE unit LIKE '%/kg'`)
-    .all() as { slug: string; unit: string; rdi_value: number | null; rdi_per_kg_value: number | null }[];
-  for (const row of badUnits) {
-    const baseUnit = row.unit.replace(/\/kg\s*$/i, "").trim();
-    let rdiValue = row.rdi_value;
-    let rdiPerKg = row.rdi_per_kg_value;
-    if (rdiPerKg == null && rdiValue != null && rdiValue > 0 && rdiValue <= 10) {
-      rdiPerKg = rdiValue;
-      rdiValue = Math.round(rdiValue * 70 * 10) / 10;
-    }
-    db.prepare(
-      `UPDATE nutrients SET unit = ?, rdi_value = ?, rdi_per_kg_value = ? WHERE slug = ?`,
-    ).run(baseUnit, rdiValue, rdiPerKg, row.slug);
-  }
-
-  // One-time re-categorization: "Added sugars" is the headline sugar metric
-  // (has the 50g ceiling → gets a progress bar) so it belongs in the macro
-  // list; "Total sugars" (natural + added, no ceiling) is demoted to "other"
-  // / the expandable nutrient list. seedNutrients() only backfills RDI gaps
-  // — it never touches category/name on existing rows — so without this the
-  // swap wouldn't apply to installs that already have these two rows. Cheap
-  // and idempotent: just sets the canonical values each boot.
-  db.prepare(
-    `UPDATE nutrients SET category = 'macro' WHERE slug = 'added_sugars'`,
-  ).run();
-  db.prepare(
-    `UPDATE nutrients SET category = 'other', name = 'Total sugars' WHERE slug = 'sugars'`,
-  ).run();
-
-  // One-time RDI correction: protein's rdi_per_kg_value was seeded at 0.8
-  // (the nitrogen-balance RDA deficiency floor) — the 2026 ISSN/PROT-AGE/
-  // Phillips consensus puts the optimal basal target at 1.2 g/kg. The seed
-  // file now plants 1.2, but seedNutrients() only fills gaps (never
-  // overwrites), so existing installs are stuck at 0.8. Bump any row still
-  // carrying the old floor — idempotent: once at 1.2 the guard doesn't match.
-  // Also bumps the flat fallback rdi_value 50 → 84 (1.2 × 70kg reference) so
-  // the two stay consistent for users without a set body weight.
-  const oldProtein = db
-    .prepare(`SELECT slug FROM nutrients WHERE slug = 'protein' AND rdi_per_kg_value = 0.8`)
-    .get() as { slug: string } | undefined;
-  if (oldProtein) {
-    db.prepare(
-      `UPDATE nutrients SET rdi_per_kg_value = 1.2, rdi_value = 84 WHERE slug = 'protein'`,
-    ).run();
-  }
-
-  // NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs
-  // here. USDA #268 (Energy kJ) is now skipped at insert (see
-  // insertUsdaNutrients) so the problem won't recur, but the existing bad
-  // rows (a few `energy` values stored in kJ, plus a duplicate `energy_kj`
-  // nutrient) are left for the agent to find and fix live via
-  // scan_data_quality + convert_units + set_ingredient_nutrient —
-  // exercising the duplicate-handling tooling. See
-  // register_nutrient_overlap / scan_data_quality.
-
+function migrate(db: Database.Database) {
+  runMigrations(db, MIGRATIONS);
   seedNutrients(db);
 }
 

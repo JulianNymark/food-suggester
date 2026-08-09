@@ -67,6 +67,36 @@ Required env vars:
 
 The SQLite file lives at `./data/food.db` locally (gitignored).
 
+## Database migrations
+
+Schema changes are tracked via a `schema_migrations` table (Flyway-style).
+Each migration is a numbered function in `src/lib/db.ts` — runs exactly
+once, recorded with a timestamp, never re-run.
+
+**To add a new migration:**
+
+1. Increment the version number (next = `MIGRATIONS.length + 1`)
+2. Add a new entry to the `MIGRATIONS` array in `src/lib/db.ts`
+3. Never reuse a version number or edit a shipped migration
+
+```ts
+{
+  version: 13,
+  description: "what this migration does",
+  up: (db) => {
+    // Idempotent check (column exists? value present?) as a safety net
+    // for DBs that predate the tracking system. After first run, the
+    // tracking table is the sole gatekeeper.
+    ...
+  },
+}
+```
+
+Migrations run on every boot but only unapplied ones execute. Each is
+wrapped in a transaction with the tracking insert — if it fails, the DB
+rolls back and the migration isn't marked as applied. Logs to console:
+`[db] migration 13 applied: ...`.
+
 ## Using it
 
 Chat on the home page is the main interface — tell the agent what you ate

@@ -32,6 +32,9 @@ export default async function AdminPage() {
   const usda = getApiQuota("usda");
   const llmGlobal = getLlmUsageTotals();
   const llmMine = getLlmUsageTotalsForUser(me.id);
+  const migrations = db
+    .prepare(`SELECT version, description, applied_at FROM schema_migrations ORDER BY version`)
+    .all() as { version: number; description: string; applied_at: string }[];
 
   return (
     <main className="site-main">
@@ -62,6 +65,36 @@ export default async function AdminPage() {
           <Link href="/admin/scan">View duplicate / unit-mismatch findings</Link> — what the
           agent&apos;s <code>scan_data_quality</code> tool sees right now.
         </p>
+      </section>
+
+      <section className="card" style={{ marginTop: "1rem" }}>
+        <h2>Database migrations</h2>
+        <p className="muted" style={{ fontSize: "0.85rem", marginBottom: "0.75rem" }}>
+          {migrations.length} migration{migrations.length === 1 ? "" : "s"} applied.
+          {migrations.length > 0 && ` Latest: v${migrations[migrations.length - 1].version}.`}
+        </p>
+        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", minWidth: 480 }}>
+            <thead>
+              <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
+                <th style={{ padding: "4px 8px" }}>#</th>
+                <th style={{ padding: "4px 8px" }}>Description</th>
+                <th style={{ padding: "4px 8px" }}>Applied</th>
+              </tr>
+            </thead>
+            <tbody>
+              {migrations.map((m) => (
+                <tr key={m.version} style={{ borderBottom: "1px solid var(--border)" }}>
+                  <td style={{ padding: "4px 8px" }}>{m.version}</td>
+                  <td style={{ padding: "4px 8px" }}>{m.description}</td>
+                  <td style={{ padding: "4px 8px" }} className="muted">
+                    {new Date(m.applied_at).toLocaleString()}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section className="card" style={{ marginTop: "1rem" }}>
