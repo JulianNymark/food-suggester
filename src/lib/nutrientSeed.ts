@@ -443,4 +443,91 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
     rdi_ceiling_soft_pct: null,
     storage_days: 14,
   },
+
+  // ---- Fineli-only trace minerals with established NASEM/IOM DRI values.
+  // These are nutrients USDA doesn't carry but Fineli does — seeding them
+  // here means the agent doesn't burn a web-search round trip on first lookup.
+  // Source: NIH ODS fact sheets (verified live this session), which cite the
+  // NASEM/IOM DRI reports directly.
+  //   - Chromium: AI 35/25 µg (M/F 19-50). NIH ODS fact sheet.
+  //   - Molybdenum: RDA 45 µg adults. NIH ODS fact sheet.
+  //   - Fluoride: AI 4/3 mg (M/F adults). NIH ODS fact sheet.
+  //   - Tryptophan: the IOM 2005 amino acid report sets 5 mg/kg/day for
+  //     adults — we seed rdi_per_kg_value (precedence over flat rdi_value).
+  {
+    slug: "chromium",
+    name: "Chromium",
+    unit: "µg",
+    category: "mineral",
+    description: "Insulin sensitivity, glucose metabolism. (USDA lacks this — Fineli-only.)",
+    rdi_value: 35, // midpoint fallback; male-biased AI is the higher value
+    rdi_per_kg_value: null,
+    rdi_value_male: 35,
+    rdi_value_female: 25,
+    rdi_pct_kcal_min: null,
+    rdi_pct_kcal_max: null,
+    rdi_source_url: "https://ods.od.nih.gov/factsheets/Chromium-HealthProfessional/",
+    rdi_source_name: "NIH ODS Chromium fact sheet (citing NASEM/IOM DRI)",
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
+    storage_days: 30, // body stores weeks-months; no rapid depletion
+  },
+  {
+    slug: "molybdenum",
+    name: "Molybdenum",
+    unit: "mg",
+    category: "mineral",
+    description: "Cofactor for sulfite oxidase, xanthine oxidase. (USDA lacks this — Fineli-only.)",
+    rdi_value: 0.045, // 45 µg = 0.045 mg — Fineli stores in mg per component.csv
+    rdi_per_kg_value: null,
+    rdi_value_male: null,
+    rdi_value_female: null,
+    rdi_pct_kcal_min: null,
+    rdi_pct_kcal_max: null,
+    rdi_source_url: "https://ods.od.nih.gov/factsheets/Molybdenum-HealthProfessional/",
+    rdi_source_name: "NIH ODS Molybdenum fact sheet (citing NASEM/IOM DRI)",
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
+    storage_days: 30, // body stores weeks-months
+  },
+  {
+    slug: "fluoride",
+    name: "Fluoride",
+    unit: "mg",
+    category: "mineral",
+    description: "Tooth enamel, bone structure. (USDA has this inconsistently — Fineli more reliable.)",
+    rdi_value: 3.5, // midpoint of 4/3 M/F AI
+    rdi_per_kg_value: null,
+    rdi_value_male: 4,
+    rdi_value_female: 3,
+    rdi_pct_kcal_min: null,
+    rdi_pct_kcal_max: null,
+    rdi_source_url: "https://ods.od.nih.gov/factsheets/Fluoride-HealthProfessional/",
+    rdi_source_name: "NIH ODS Fluoride fact sheet (citing NASEM/IOM DRI)",
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
+    storage_days: 30,
+  },
+  {
+    slug: "tryptophan",
+    name: "Tryptophan",
+    unit: "mg",
+    category: "other",
+    description: "Essential amino acid — serotonin/melatonin precursor. (Fineli-only — USDA doesn't track amino acids in basic package.)",
+    rdi_value: 350, // 5 mg/kg × 70 kg = 350 mg/day
+    rdi_per_kg_value: 5, // IOM 2005: 5 mg/kg/day for adults — takes precedence over flat
+    rdi_value_male: null,
+    rdi_value_female: null,
+    rdi_pct_kcal_min: null,
+    rdi_pct_kcal_max: null,
+    rdi_source_url: "https://www.nal.usda.gov/programs/fnic",
+    rdi_source_name: "IOM 2005 Dietary Reference Intakes for Energy, Carbohydrate, Fiber, Fat, Fatty Acids, Cholesterol, Protein, and Amino Acids (via USDA FNIC)",
+    rdi_kind: "target",
+    rdi_ceiling_hard_pct: null,
+    rdi_ceiling_soft_pct: null,
+    storage_days: 1, // amino acid pool turns over daily, like protein
+  },
 ];

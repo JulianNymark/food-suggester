@@ -4,6 +4,8 @@ import { mapUsdaNutrient, fallbackNutrientMeta, slugify } from "@/lib/nutrients"
 import { webSearch, webFetch } from "@/lib/websearch";
 import { extractIngredientNutrition, extractNutrientMeta } from "@/lib/extract";
 import type { NutrientMeta } from "@/lib/nutrients";
+import { searchBestFineliMatch, getFineliNutrients } from "@/lib/fineli";
+import { log } from "@/lib/log";
 
 function normalizeUnit(usdaUnit: string): string {
   const u = usdaUnit.toUpperCase();
@@ -19,6 +21,23 @@ function normalizeUnit(usdaUnit: string): string {
 }
 
 export type VerificationStatus = "auto" | "verified" | "corrected";
+
+export type CrossRefDiscrepancy = {
+  slug: string;
+  name: string;
+  usda_value: number;
+  fineli_value: number;
+  unit: string;
+  pct_diff: number;
+};
+
+export type CrossRef = {
+  usda_match: { fdc_id: number; description: string } | null;
+  fineli_match: { id: number; name_en: string | null; name_fi: string | null } | null;
+  discrepancies: CrossRefDiscrepancy[];
+  fineli_only_count: number;
+  usda_only_count: number;
+};
 
 export type StoredIngredient = {
   id: number;
@@ -187,16 +206,28 @@ export async function lookupIngredient(
   const existing = getIngredientByName(name);
   if (existing) return existing;
 
-  // Fuzzy fallback: if no exact match, try normalized name matching before
-  // hitting USDA. Prefers ingredients the user has eaten before. Catches
-  // "oatmeal" vs stored "oats", "Café" vs "cafe", "bananas" vs "banana".
   const fuzzy = findIngredientByNormalizedName(name, userId);
   if (fuzzy) return fuzzy;
 
-  const match = await searchBestMatch(name);
-  if (match) return storeFromUsda(name, match, userId);
+  // Try USDA first, but fall back to Fineli if USDA is unavailable.
+  let usdaMatch: Awaited<ReturnType<typeof searchBestMatch>> | null = null;
+  try {
+    usdaMatch = await searchBestMatch(name);
+  } catch (e) {
+    log.warn("lookup.usda_failed_trying_fineli", { name, error: (e as Error).message.slice(0, 100) });
+  }
+  if (usdaMatch) {
+    const stored = await storeFromUsda(name, usdaMatch, userId);
+    await enrichWithFineli(stored.id, name, userId);
+    return getIngredientById(stored.id)!;
+  }
 
-  // USDA miss → web fallback: search + LLM extract + store with source='web'.
+  // USDA miss or error → try Fineli before web fallback.
+  const fineliMatch = searchBestFineliMatch(name);
+  if (fineliMatch) {
+    return storeFromFineli(name, fineliMatch.id, userId);
+  }
+
   return storeFromWeb(name, userId);
 }
 
@@ -238,8 +269,8 @@ export async function storeIngredientByFdcId(
       userId,
     );
     ensureAddedSugars(existing.id, name);
-    // Auto-mark as corrected — fdc_id switch is a correction.
     markIngredientVerified(existing.id, "corrected", verificationNotes ?? `switched fdc_id to ${fdcId}`);
+    await enrichWithFineli(existing.id, name, userId);
     return getIngredientById(existing.id)!;
   }
   db.prepare(
@@ -266,6 +297,7 @@ export async function storeIngredientByFdcId(
     userId,
   );
   ensureAddedSugars(ingredientId, name);
+  await enrichWithFineli(ingredientId, name, userId);
   return getIngredientById(ingredientId)!;
 }
 
@@ -290,6 +322,119 @@ async function storeFromUsda(
   ensureAddedSugars(ingredientId, name);
 
   return getIngredientById(ingredientId)!;
+}
+
+// Store an ingredient using ONLY Fineli data (no USDA). Used when the agent
+// picked only a Fineli candidate, or when USDA is unavailable/down. Creates
+// the ingredient row with source='fineli' and populates nutrients from the
+// Fineli food's component values. Does NOT call the USDA API at all.
+export async function storeFromFineli(
+  name: string,
+  fineliFoodId: number,
+  userId?: number | null,
+): Promise<StoredIngredient> {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO ingredients (name, source, last_verified_at, raw)
+     VALUES (?, 'fineli', ?, ?)`,
+  ).run(name, now, JSON.stringify({ fineli_food_id: fineliFoodId }));
+  const row = getIngredientByName(name);
+  if (!row) throw new LookupError("internal", `ingredient "${name}" vanished after insert`);
+  const ingredientId = row.id;
+
+  const fineliNutrients = await getFineliNutrients(fineliFoodId, userId);
+  for (const fn of fineliNutrients) {
+    db.prepare(
+      `INSERT OR IGNORE INTO nutrients (slug, name, unit, category) VALUES (?, ?, ?, ?)`,
+    ).run(fn.slug, fn.name, fn.unit, fn.category);
+    db.prepare(
+      `INSERT OR REPLACE INTO ingredient_nutrients
+       (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
+       VALUES (?, ?, ?, ?, 'fineli')`,
+    ).run(ingredientId, fn.slug, fn.amount_per_100g, fn.unit);
+  }
+  ensureAddedSugars(ingredientId, name);
+  seedNutrients(db);
+  return getIngredientById(ingredientId)!;
+}
+
+// Enrich an existing ingredient with Fineli nutrient data. Fetches the best
+// Fineli food match for `name`, retrieves its nutrients (mapped to our slugs),
+// and for each nutrient:
+//   - If the ingredient doesn't have it yet → INSERT (Fineli-only nutrient).
+//   - If the ingredient has it → compare. If within 15% → leave as-is (both
+//     agree). If >15% apart → add to discrepancies[] for the agent to resolve.
+// Fineli-only nutrients (Cr, Mo, F, sterols, flavonoids, etc.) get added
+// automatically — this is the headline value of cross-referencing.
+// Returns a CrossRef object describing what was found, what was merged, and
+// what didn't agree.
+export async function enrichWithFineli(
+  ingredientId: number,
+  name: string,
+  userId?: number | null,
+  fineliFoodId?: number,
+): Promise<CrossRef> {
+  const fineliMatch = fineliFoodId
+    ? { id: fineliFoodId, name_en: null, name_fi: null, score: 100 }
+    : searchBestFineliMatch(name);
+  if (!fineliMatch) {
+    return {
+      usda_match: null,
+      fineli_match: null,
+      discrepancies: [],
+      fineli_only_count: 0,
+      usda_only_count: 0,
+    };
+  }
+  const fineliNutrients = await getFineliNutrients(fineliMatch.id, userId);
+  const db = getDb();
+
+  const existing = db
+    .prepare(
+      `SELECT nutrient_slug AS slug, amount_per_100g, unit FROM ingredient_nutrients WHERE ingredient_id = ?`,
+    )
+    .all(ingredientId) as { slug: string; amount_per_100g: number; unit: string }[];
+  const existingMap = new Map(existing.map((e) => [e.slug, e]));
+
+  const discrepancies: CrossRefDiscrepancy[] = [];
+  let fineliOnlyCount = 0;
+  let usdaOnlyCount = 0;
+
+  for (const fn of fineliNutrients) {
+    const ex = existingMap.get(fn.slug);
+    if (!ex) {
+      db.prepare(
+        `INSERT OR IGNORE INTO nutrients (slug, name, unit, category) VALUES (?, ?, ?, ?)`,
+      ).run(fn.slug, fn.name, fn.unit, fn.category);
+      db.prepare(
+        `INSERT OR REPLACE INTO ingredient_nutrients (ingredient_id, nutrient_slug, amount_per_100g, unit, source) VALUES (?, ?, ?, ?, 'fineli')`,
+      ).run(ingredientId, fn.slug, fn.amount_per_100g, fn.unit);
+      fineliOnlyCount++;
+    } else {
+      const pctDiff = Math.abs(ex.amount_per_100g - fn.amount_per_100g) / Math.max(ex.amount_per_100g, 0.001) * 100;
+      if (pctDiff > 15) {
+        discrepancies.push({
+          slug: fn.slug,
+          name: fn.name,
+          usda_value: ex.amount_per_100g,
+          fineli_value: fn.amount_per_100g,
+          unit: fn.unit,
+          pct_diff: Math.round(pctDiff),
+        });
+      }
+    }
+  }
+  usdaOnlyCount = existing.filter((e) => !fineliNutrients.some((fn) => fn.slug === e.slug)).length;
+  seedNutrients(db);
+
+  return {
+    usda_match: null,
+    fineli_match: { id: fineliMatch.id, name_en: fineliMatch.name_en, name_fi: fineliMatch.name_fi },
+    discrepancies,
+    fineli_only_count: fineliOnlyCount,
+    usda_only_count: usdaOnlyCount,
+  };
 }
 
 // Shared insert logic for USDA nutrient lists (search results + detail).

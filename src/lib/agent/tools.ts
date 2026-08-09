@@ -2,6 +2,8 @@ import type OpenAI from "openai";
 import { getDb, seedNutrients } from "@/lib/db";
 import {
   addMeal,
+  addMealFromItems,
+  breakdownMealWithCandidates,
   listMeals,
   updateMeal,
   deleteMeal,
@@ -9,6 +11,7 @@ import {
   nutritionGaps,
   MealError,
   type Meal,
+  type MealItemInput,
 } from "@/lib/meals";
 import {
   lookupIngredient,
@@ -18,6 +21,7 @@ import {
   refreshIngredientNutrition,
   storeIngredientByFdcId,
   setIngredientNutrient,
+  enrichWithFineli,
   setIngredientNutrientsBatch,
   markIngredientVerified,
   reviewIngredient,
@@ -27,11 +31,13 @@ import {
   LookupError,
 } from "@/lib/ingredients";
 import { searchFoodCandidates } from "@/lib/usda";
+import { searchFineliFoodCandidates } from "@/lib/fineli";
 import { webSearch, webFetch } from "@/lib/websearch";
 import {
   lookupNutrientRdi,
   bootstrapRdis,
   convertEnergy,
+  convertMass,
   listNutrientOverlaps,
   registerNutrientOverlap,
   scanDataQuality,
@@ -161,15 +167,13 @@ const list_meals = asTool(
   },
 );
 
-const add_meal = asTool(
-  "add_meal",
-  "Log a meal the user ate. You describe it in plain language (e.g. 'a bowl of chana masala and two chapatis'); the system breaks it into ingredients, looks up each one's nutrition, and stores it. Returns the stored meal with items. Always use this to record what the user ate — do not insert rows yourself.",
+const breakdown_meal = asTool(
+  "breakdown_meal",
+  "Break down a meal description into ingredients AND search both USDA + Fineli for each, returning candidates. Step 1 of the meal-logging flow: call this FIRST to see what ingredients the meal contains and what USDA/Fineli candidates exist for each. Then pick the best candidate for each ingredient (based on name + nutrient snapshot) and call add_meal with your picks. Does NOT store anything.",
   {
     type: "object",
     properties: {
-      description: { type: "string", description: "Plain-language description of the meal." },
-      eaten_at: { type: "string", description: "ISO-8601 when eaten. Omit for now." },
-      notes: { type: "string", description: "Optional free-text notes." },
+      description: { type: "string", description: "Plain-language description of the meal, e.g. 'a bowl of chana masala and two chapatis'." },
     },
     required: ["description"],
     additionalProperties: false,
@@ -178,15 +182,65 @@ const add_meal = asTool(
     const description = str(args.description);
     if (!description) return errShape("bad_request", "description required");
     try {
-      const meal: Meal = await addMeal(ctx.userId, {
-        description,
+      const candidates = await breakdownMealWithCandidates(description, ctx.userId);
+      return { ingredients: candidates };
+    } catch (e) {
+      if (e instanceof MealError)
+        return errShape(e.code, e.message, e.retryHint);
+      throw e;
+    }
+  },
+);
+
+const add_meal = asTool(
+  "add_meal",
+  "Store a meal with its ingredients. Step 2 of the meal-logging flow: call breakdown_meal first to get candidates, pick the best USDA/Fineli match for each ingredient, then call this with your picks. Pass fdc_id and/or fineli_food_id for each ingredient you chose from the candidates. If an ingredient already has a db_match, you can omit fdc_id/fineli_food_id to reuse it. Always use this to record what the user ate — do not insert rows yourself.",
+  {
+    type: "object",
+    properties: {
+      description: { type: "string", description: "The meal description (same as passed to breakdown_meal)." },
+      items: {
+        type: "array",
+        description: "The resolved ingredients for this meal, from breakdown_meal's output.",
+        items: {
+          type: "object",
+          properties: {
+            ingredient_name: { type: "string", description: "The ingredient name (from breakdown_meal)." },
+            grams: { type: "number", description: "Weight in grams (from breakdown_meal)." },
+            portion_text: { type: "string", description: "User's portion phrasing (from breakdown_meal)." },
+            fdc_id: { type: "integer", description: "USDA fdcId you picked from the usda_candidates. Omit if the ingredient has a db_match you want to reuse, or if no USDA candidate was a good fit." },
+            fineli_food_id: { type: "integer", description: "Fineli food id you picked from the fineli_candidates. Omit if no Fineli candidate was a good fit." },
+          },
+          required: ["ingredient_name", "grams"],
+          additionalProperties: false,
+        },
+      },
+      eaten_at: { type: "string", description: "ISO-8601 when eaten. Omit for now." },
+      notes: { type: "string", description: "Optional free-text notes." },
+    },
+    required: ["description", "items"],
+    additionalProperties: false,
+  },
+  async (args, ctx) => {
+    const description = str(args.description);
+    if (!description) return errShape("bad_request", "description required");
+    const rawItems = Array.isArray(args.items) ? args.items : [];
+    if (rawItems.length === 0) return errShape("bad_request", "items required (call breakdown_meal first)");
+    try {
+      const items: MealItemInput[] = rawItems.map((it: any) => ({
+        ingredient_name: str(it.ingredient_name),
+        grams: num(it.grams) ?? 0,
+        portion_text: str(it.portion_text) || undefined,
+        fdc_id: num(it.fdc_id) ?? undefined,
+        fineli_food_id: num(it.fineli_food_id) ?? undefined,
+      })).filter((it: MealItemInput) => it.ingredient_name && it.grams > 0);
+      if (items.length === 0) return errShape("bad_request", "no valid items (need ingredient_name + grams)");
+      const meal: Meal = await addMealFromItems(ctx.userId, description, items, {
         eaten_at: iso(args.eaten_at),
         notes: str(args.notes) || undefined,
       });
       const dataQuality = meal.items
         .flatMap((item) => scanIngredient(item.ingredient_id))
-        // Deduplicate by (kind, ingredient_id) — a meal can reference the
-        // same ingredient multiple times (unlikely but possible).
         .filter(
           (f, i, arr) =>
             arr.findIndex(
@@ -268,13 +322,14 @@ const delete_meal = asTool(
 
 const lookup_ingredient = asTool(
   "lookup_ingredient",
-  "Fetch + store an ingredient by name. Tries the DB first (exact name match, then fuzzy normalized match preferring ingredients the user has eaten before), then USDA, then web search. If you can't find the exact product from a credible source, the top USDA hit or a generic equivalent is used — STATE the assumed item in your reply so the user can correct it. Pass fdc_id to store a SPECIFIC USDA food you chose via search_usda_foods. Pass verification_notes when switching fdc_id to record why (the ingredient is auto-marked 'corrected'). `name` should match what the meal breakdown will produce (e.g. 'gummy bears') — the lookup tries exact then fuzzy, so make the name exact to be safe.",
+  "Fetch + store an ingredient by name. Tries the DB first (exact name match, then fuzzy normalized match preferring ingredients the user has eaten before), then USDA + Fineli in parallel, then web search. If you can't find the exact product from a credible source, the top USDA hit or a generic equivalent is used — STATE the assumed item in your reply so the user can correct it. Pass fdc_id to store a SPECIFIC USDA food you chose via search_usda_foods. Pass fineli_food_id to store using a SPECIFIC Fineli food you chose via search_fineli_foods (useful for Nordic/European foods or when USDA's match is wrong). You can pass BOTH to cross-reference: USDA provides the base, Fineli enriches with trace minerals (Cr, Mo, F) and flavonoids USDA lacks. Pass verification_notes when switching fdc_id/fineli_food_id to record why (the ingredient is auto-marked 'corrected'). `name` should match what the meal breakdown will produce (e.g. 'gummy bears') — the lookup tries exact then fuzzy, so make the name exact to be safe.",
   {
     type: "object",
     properties: {
       name: { type: "string", description: "The ingredient name to store/look-up under — the name the meal breakdown will produce (e.g. 'gummy bears'), not the search query." },
       fdc_id: { type: "integer", description: "Optional USDA fdcId to store a specific food (from search_usda_foods). Omit to auto-pick the top USDA search hit." },
-      verification_notes: { type: "string", description: "Optional: why you chose this fdc_id / what you corrected. Stored as verification notes. Only used when fdc_id is passed." },
+      fineli_food_id: { type: "integer", description: "Optional Fineli food id to use a specific Fineli match (from search_fineli_foods). When passed, Fineli nutrients are used to enrich the ingredient (filling Cr, Mo, F, sterols, flavonoids that USDA lacks)." },
+      verification_notes: { type: "string", description: "Optional: why you chose this fdc_id/fineli_food_id / what you corrected. Stored as verification notes." },
     },
     required: ["name"],
     additionalProperties: false,
@@ -284,10 +339,18 @@ const lookup_ingredient = asTool(
     if (!name) return errShape("bad_request", "name required");
     try {
       const fdcId = num(args.fdc_id);
+      const fineliFoodId = num(args.fineli_food_id);
       const vNotes = str(args.verification_notes) || undefined;
-      const ingredient = fdcId
-        ? await storeIngredientByFdcId(name, fdcId, ctx.userId, vNotes)
-        : await lookupIngredient(name, ctx.userId);
+      let ingredient;
+      if (fdcId) {
+        ingredient = await storeIngredientByFdcId(name, fdcId, ctx.userId, vNotes);
+      } else {
+        ingredient = await lookupIngredient(name, ctx.userId);
+      }
+      if (fineliFoodId) {
+        await enrichWithFineli(ingredient.id, name, ctx.userId, fineliFoodId);
+        ingredient = getIngredientById(ingredient.id)!;
+      }
       const dataQuality = scanIngredient(ingredient.id);
       return dataQuality.length > 0
         ? { ingredient, data_quality: dataQuality }
@@ -338,6 +401,34 @@ const search_usda_foods = asTool(
       return { candidates };
     } catch (e) {
       return errShape("search_error", (e as Error).message ?? "USDA search failed");
+    }
+  },
+);
+
+const search_fineli_foods = asTool(
+  "search_fineli_foods",
+  "Search the Fineli (Finnish food composition) database for ingredient candidates. Fineli covers ~4,000 foods and is especially strong on Nordic/European foods + trace minerals (chromium, molybdenum, fluoride) and flavonoids that USDA doesn't carry. Returns up to 8 local matches, each with id, name (English + Finnish), match score, and a snapshot of key nutrients per 100g (energy, protein, fat, carbohydrate, fiber, sugars) — same format as search_usda_foods so you can compare side by side. Use this alongside search_usda_foods when the ingredient name is ambiguous or could match the wrong thing, or when you want to cross-reference. Then call lookup_ingredient with fineli_food_id to store a specific Fineli food. For plain whole foods the auto-match is usually fine — skip this and call lookup_ingredient directly.",
+  {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "Search query for Fineli. Uses fuzzy normalized matching (case/accent/plural-insensitive). English names are primary; Finnish names are a fallback. Common foods (banana, oats, chicken breast) match well; branded products may not exist in Fineli.",
+      },
+      limit: { type: "integer", description: "Max results, default 8, max 12." },
+    },
+    required: ["query"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const query = str(args.query);
+    if (!query) return errShape("bad_request", "query required");
+    const limit = Math.min(num(args.limit) ?? 8, 12);
+    try {
+      const candidates = searchFineliFoodCandidates(query, limit);
+      return { candidates };
+    } catch (e) {
+      return errShape("search_error", (e as Error).message ?? "Fineli search failed");
     }
   },
 );
@@ -909,13 +1000,13 @@ const merge_nutrients = asTool(
 
 const convert_units = asTool(
   "convert_units",
-  "Mechanically convert a value between compatible units (currently kcal ↔ kJ for energy). Use this instead of doing the arithmetic yourself — LLM math is unreliable. 1 kcal = 4.184 kJ. Pass the value, its current unit, and the unit you want. Returns the converted value rounded to 2 decimals.",
+  "Mechanically convert a value between compatible units. Handles energy (kcal ↔ kJ, 1 kcal = 4.184 kJ) and mass (g ↔ mg ↔ µg, 1 g = 1000 mg = 1,000,000 µg). Use this instead of doing the arithmetic yourself — LLM math is unreliable. Pass the value, its current unit, and the target unit.",
   {
     type: "object",
     properties: {
       value: { type: "number", description: "The value to convert." },
-      from_unit: { type: "string", description: "Current unit, e.g. 'kcal' or 'kJ'." },
-      to_unit: { type: "string", description: "Target unit, e.g. 'kcal' or 'kJ'." },
+      from_unit: { type: "string", description: "Current unit: 'kcal', 'kJ', 'g', 'mg', 'µg' (or 'ug')." },
+      to_unit: { type: "string", description: "Target unit: 'kcal', 'kJ', 'g', 'mg', 'µg' (or 'ug')." },
     },
     required: ["value", "from_unit", "to_unit"],
     additionalProperties: false,
@@ -927,7 +1018,10 @@ const convert_units = asTool(
     if (value == null) return errShape("bad_request", "value (number) required");
     if (!from || !to) return errShape("bad_request", "from_unit and to_unit required");
     try {
-      return { value: convertEnergy(value, from, to), from_unit: from, to_unit: to };
+      const energyUnits = ["kcal", "kj"];
+      const isEnergy = energyUnits.includes(from.toLowerCase()) || energyUnits.includes(to.toLowerCase());
+      const result = isEnergy ? convertEnergy(value, from, to) : convertMass(value, from, to);
+      return { value: result, from_unit: from, to_unit: to };
     } catch (e) {
       return errShape("bad_request", (e as Error).message);
     }
@@ -1201,11 +1295,13 @@ export const ALL_TOOLS: ToolDef[] = [
   get_nutrition_summary,
   get_nutrition_gaps,
   list_meals,
+  breakdown_meal,
   add_meal,
   update_meal,
   delete_meal,
   lookup_ingredient,
   search_usda_foods,
+  search_fineli_foods,
   search_ingredients,
   get_ingredient,
   set_ingredient_nutrient,

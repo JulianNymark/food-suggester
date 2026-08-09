@@ -2,9 +2,16 @@ import { getDb } from "@/lib/db";
 import { callForJson } from "@/lib/llm";
 import {
   getIngredientByName,
+  getIngredientById,
   lookupIngredient,
+  storeIngredientByFdcId,
+  storeFromFineli,
+  enrichWithFineli,
   LookupError,
+  type StoredIngredient,
 } from "@/lib/ingredients";
+import { searchFoodCandidates, type FoodCandidate } from "@/lib/usda";
+import { searchFineliFoodCandidates, type FineliFoodCandidate } from "@/lib/fineli";
 import { log } from "@/lib/log";
 import { todayInTimezone, isoNow, dateInTimezone } from "@/lib/time";
 import { getPreferences, estimateTdee, type Gender, type UserPreferences } from "@/lib/preferences";
@@ -59,6 +66,15 @@ export type BreakdownItem = {
   ingredient_name: string;
   grams: number;
   portion_text: string;
+};
+
+export type BreakdownCandidate = {
+  ingredient_name: string;
+  grams: number;
+  portion_text: string;
+  db_match: { id: number; name: string; source: string | null } | null;
+  usda_candidates: FoodCandidate[];
+  fineli_candidates: FineliFoodCandidate[];
 };
 
 // ---- helpers ----
@@ -206,6 +222,37 @@ export async function breakdownMeal(description: string, userId?: number | null)
   return items;
 }
 
+// Break down a meal AND search both USDA + Fineli for each ingredient,
+// returning candidates so the agent can pick the best match. Does NOT store
+// anything — the agent picks candidates, then calls add_meal with its choices.
+export async function breakdownMealWithCandidates(
+  description: string,
+  userId?: number | null,
+): Promise<BreakdownCandidate[]> {
+  const items = await breakdownMeal(description, userId);
+  const candidates = await Promise.all(
+    items.map(async (item) => {
+      const existing = getIngredientByName(item.ingredient_name);
+      const dbMatch = existing
+        ? { id: existing.id, name: existing.name, source: existing.source }
+        : null;
+      const [usda, fineli] = await Promise.all([
+        searchFoodCandidates(item.ingredient_name, { pageSize: 5 }).catch(() => []),
+        Promise.resolve(searchFineliFoodCandidates(item.ingredient_name, 5)),
+      ]);
+      return {
+        ingredient_name: item.ingredient_name,
+        grams: item.grams,
+        portion_text: item.portion_text,
+        db_match: dbMatch,
+        usda_candidates: usda,
+        fineli_candidates: fineli,
+      };
+    }),
+  );
+  return candidates;
+}
+
 // ---- add_meal ----
 
 export type AddMealInput = {
@@ -270,7 +317,96 @@ export async function addMeal(
   return meal;
 }
 
-// ---- list / get / update / delete ----
+export type MealItemInput = {
+  ingredient_name: string;
+  grams: number;
+  portion_text?: string;
+  fdc_id?: number;
+  fineli_food_id?: number;
+};
+
+export async function addMealFromItems(
+  userId: number,
+  description: string,
+  items: MealItemInput[],
+  opts: { eaten_at?: string; notes?: string } = {},
+): Promise<Meal> {
+  if (!description.trim()) throw new MealError("bad_request", "description required");
+  if (items.length === 0) throw new MealError("bad_request", "items required (use breakdown_meal first)");
+
+  const eatenAt = opts.eaten_at || isoNow();
+  const notes = opts.notes ?? null;
+  const prefs = getPreferences(userId);
+  const localDate = dateInTimezone(new Date(eatenAt), prefs.timezone);
+
+  const resolved = await Promise.all(
+    items.map(async (item) => {
+      log.info("add_meal.ingredient_resolve", {
+        name: item.ingredient_name,
+        grams: item.grams,
+        fdc_id: item.fdc_id,
+        fineli_food_id: item.fineli_food_id,
+      });
+      const existing = getIngredientByName(item.ingredient_name);
+      let ingredient: StoredIngredient;
+      if (existing) {
+        ingredient = existing;
+        if (item.fdc_id) {
+          ingredient = await storeIngredientByFdcId(item.ingredient_name, item.fdc_id, userId);
+        }
+        if (item.fineli_food_id) {
+          await enrichWithFineli(ingredient.id, item.ingredient_name, userId, item.fineli_food_id);
+          ingredient = getIngredientById(ingredient.id)!;
+        }
+      } else {
+        if (item.fdc_id) {
+          ingredient = await storeIngredientByFdcId(item.ingredient_name, item.fdc_id, userId);
+          if (item.fineli_food_id) {
+            await enrichWithFineli(ingredient.id, item.ingredient_name, userId, item.fineli_food_id);
+            ingredient = getIngredientById(ingredient.id)!;
+          }
+        } else if (item.fineli_food_id) {
+          ingredient = await storeFromFineli(item.ingredient_name, item.fineli_food_id, userId);
+        } else {
+          ingredient = await lookupIngredient(item.ingredient_name, userId);
+          if (item.fineli_food_id) {
+            await enrichWithFineli(ingredient.id, item.ingredient_name, userId, item.fineli_food_id);
+            ingredient = getIngredientById(ingredient.id)!;
+          }
+        }
+      }
+      log.info("add_meal.ingredient_resolved", {
+        name: item.ingredient_name,
+        ingredient_id: ingredient.id,
+      });
+      return { ...item, ingredient_id: ingredient.id };
+    }),
+  );
+
+  const db = getDb();
+  const mealId = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO meals (user_id, description, eaten_at, local_date, notes)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(userId, description, eatenAt, localDate, notes) as {
+      lastInsertRowid: number | bigint;
+    };
+    const id = Number(info.lastInsertRowid);
+    for (const item of resolved) {
+      db.prepare(
+        `INSERT INTO meal_items (meal_id, ingredient_id, grams, portion_text)
+         VALUES (?, ?, ?, ?)`,
+      ).run(id, item.ingredient_id, item.grams, item.portion_text || null);
+    }
+    return id;
+  })();
+
+  const meal = getMeal(userId, mealId);
+  if (!meal) throw new MealError("internal", "meal vanished after insert");
+  return meal;
+}
 
 export function listMeals(
   userId: number,

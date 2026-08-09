@@ -99,6 +99,88 @@ const USDA_TO_SLUG: Record<string, NutrientMeta> = {
   "338": { slug: "lutein_zeaxanthin", name: "Lutein + zeaxanthin", unit: "µg", category: "other", description: "Eye health — protects retina." },
 };
 
+// ── Fineli (EuroFIR EUFDNAME) → our slug ──
+// Fineli basic package 2 ships 74 components. ~50 map to existing USDA slugs;
+// the rest are nutrients USDA doesn't carry (Cr, Mo, F, sterols, flavonoids,
+// individual sugars, amino acids). Energy (ENERC) is in kJ and converted to
+// kcal at import via convertEnergy() so it lands in the same `energy` slug.
+export const FINELI_TO_SLUG: Record<string, NutrientMeta> = {
+  // ── Macros ──
+  ENERC: { slug: "energy", name: "Energy", unit: "kcal", category: "macro", description: "Calories — fuel for your body." },
+  FAT: { slug: "fat", name: "Total fat", unit: "g", category: "macro", description: "All fats combined (saturated, unsaturated, trans)." },
+  PROT: { slug: "protein", name: "Protein", unit: "g", category: "macro", description: "Builds and repairs muscle, tissue, enzymes." },
+  CHOCDF: { slug: "carbohydrate", name: "Carbohydrate", unit: "g", category: "macro", description: "By difference — your body's main energy source." },
+  CHOAVL: { slug: "carbohydrate", name: "Carbohydrate (available)", unit: "g", category: "macro", description: "Available carbs (total minus fiber) — your body's main energy source." },
+  FIBC: { slug: "fiber", name: "Fiber", unit: "g", category: "macro", description: "Indigestible carbs — gut health, fullness, blood sugar." },
+  FIBT: { slug: "fiber", name: "Fiber (total dietary)", unit: "g", category: "macro", description: "Indigestible carbs — gut health, fullness, blood sugar." },
+  SUGAR: { slug: "sugars", name: "Total sugars", unit: "g", category: "other", description: "All simple sugars — natural (fruit/dairy) + added — combined." },
+  ALC: { slug: "alcohol", name: "Alcohol", unit: "g", category: "other", description: "Ethanol." },
+  WATER: { slug: "water", name: "Water", unit: "g", category: "other", description: "Moisture content of the food." },
+  // ── Minerals (Cr/Mo/F are the headline additions vs USDA) ──
+  CA: { slug: "calcium", name: "Calcium", unit: "mg", category: "mineral", description: "Bones, teeth, muscle function." },
+  FE: { slug: "iron", name: "Iron", unit: "mg", category: "mineral", description: "Carries oxygen in blood; prevents anemia." },
+  MG: { slug: "magnesium", name: "Magnesium", unit: "mg", category: "mineral", description: "Muscle + nerve function, energy production." },
+  K: { slug: "potassium", name: "Potassium", unit: "mg", category: "mineral", description: "Fluid balance, heart rhythm, muscle contractions." },
+  NA: { slug: "sodium", name: "Sodium", unit: "mg", category: "mineral", description: "Salt — regulates fluids, blood pressure." },
+  ZN: { slug: "zinc", name: "Zinc", unit: "mg", category: "mineral", description: "Immune system, wound healing, taste/smell." },
+  CU: { slug: "copper", name: "Copper", unit: "mg", category: "mineral", description: "Iron absorption, nerve function." },
+  SE: { slug: "selenium", name: "Selenium", unit: "µg", category: "mineral", description: "Antioxidant, thyroid function." },
+  P: { slug: "phosphorus", name: "Phosphorus", unit: "mg", category: "mineral", description: "Bones, teeth, energy storage." },
+  MN: { slug: "manganese", name: "Manganese", unit: "mg", category: "mineral", description: "Bone formation, metabolism, antioxidant." },
+  ID: { slug: "iodine", name: "Iodine", unit: "µg", category: "mineral", description: "Thyroid hormones, metabolism." },
+  CR: { slug: "chromium", name: "Chromium", unit: "µg", category: "mineral", description: "Insulin sensitivity, glucose metabolism. (USDA lacks this — Fineli-only.)" },
+  MO: { slug: "molybdenum", name: "Molybdenum", unit: "mg", category: "mineral", description: "Cofactor for sulfite oxidase, xanthine oxidase. (USDA lacks this — Fineli-only.)" },
+  FD: { slug: "fluoride", name: "Fluoride", unit: "mg", category: "mineral", description: "Tooth enamel, bone structure. (USDA has this inconsistently — Fineli more reliable.)" },
+  NACL: { slug: "salt", name: "Salt (NaCl)", unit: "mg", category: "mineral", description: "Sodium chloride — distinct from sodium alone; EU/Finnish labeling convention." },
+  // ── Vitamins ──
+  VITC: { slug: "vitamin_c", name: "Vitamin C", unit: "mg", category: "vitamin", description: "Immune function, antioxidant, iron absorption." },
+  VITA: { slug: "vitamin_a", name: "Vitamin A", unit: "µg", category: "vitamin", description: "Vision, immune system, skin." },
+  RETOL: { slug: "retinol", name: "Retinol", unit: "µg", category: "vitamin", description: "Preformed vitamin A (animal sources)." },
+  CARTB: { slug: "carotene_beta", name: "Beta-carotene", unit: "µg", category: "other", description: "Plant pigment — converts to Vitamin A." },
+  CAROTENS: { slug: "carotenoids_total", name: "Carotenoids (total)", unit: "µg", category: "other", description: "Plant pigments — provitamin A + antioxidants. (Fineli-only — USDA tracks individual carotenoids but not this sum.)" },
+  VITD: { slug: "vitamin_d", name: "Vitamin D", unit: "µg", category: "vitamin", description: "Calcium absorption, bone health, immunity." },
+  VITE: { slug: "vitamin_e", name: "Vitamin E", unit: "mg", category: "vitamin", description: "Antioxidant — protects cells." },
+  VITK: { slug: "vitamin_k", name: "Vitamin K", unit: "µg", category: "vitamin", description: "Blood clotting, bone health." },
+  THIA: { slug: "thiamin", name: "Thiamin (B1)", unit: "mg", category: "vitamin", description: "Energy from carbs, nerve function." },
+  RIBF: { slug: "riboflavin", name: "Riboflavin (B2)", unit: "mg", category: "vitamin", description: "Energy production, skin/eye health." },
+  NIA: { slug: "niacin", name: "Niacin (B3)", unit: "mg", category: "vitamin", description: "Energy from food, skin/nervous system." },
+  NIAEQ: { slug: "niacin_equivalents", name: "Niacin equivalents", unit: "mg", category: "vitamin", description: "Niacin + tryptophan-derived niacin combined. (Fineli-only — USDA reports preformed niacin separately.)" },
+  VITB12: { slug: "vitamin_b12", name: "Vitamin B12", unit: "µg", category: "vitamin", description: "Nerve function, red blood cells, DNA." },
+  VITPYRID: { slug: "vitamin_b6", name: "Vitamin B6", unit: "mg", category: "vitamin", description: "Brain development, amino acid metabolism." },
+  FOL: { slug: "folate", name: "Folate", unit: "µg", category: "vitamin", description: "Cell division, DNA — critical in pregnancy." },
+  // ── Fats + fatty acids ──
+  FASAT: { slug: "sfa_total", name: "Saturated fat", unit: "g", category: "other", description: "Solid fats — raise LDL cholesterol." },
+  FAMCIS: { slug: "mufa_total", name: "Monounsaturated fat", unit: "g", category: "other", description: "Healthy fats — olive oil, avocado, nuts." },
+  FAPU: { slug: "pufa_total", name: "Polyunsaturated fat", unit: "g", category: "other", description: "Essential fats — omega-3 & omega-6." },
+  FATRN: { slug: "trans_fat", name: "Trans fat", unit: "g", category: "other", description: "Raises LDL, lowers HDL — no safe level." },
+  FAPUN3: { slug: "omega_3_total", name: "Omega-3 (total)", unit: "g", category: "other", description: "Total n-3 polyunsaturated fats — ALA + EPA + DHA + DPA. (Fineli-only — USDA tracks individual n-3 fatty acids but not this sum.)" },
+  FAPUN6: { slug: "omega_6_total", name: "Omega-6 (total)", unit: "g", category: "other", description: "Total n-6 polyunsaturated fats. (Fineli-only — USDA tracks individual n-6 fatty acids but not this sum.)" },
+  F18D2CN6: { slug: "pufa_18_2", name: "Linoleic acid (18:2 n-6)", unit: "g", category: "other", description: "Essential omega-6 fat — vegetable oils, nuts, seeds." },
+  F18D3N3: { slug: "pufa_18_3", name: "ALA (18:3 n-3)", unit: "g", category: "other", description: "Essential omega-3 fat — flaxseed, walnuts, canola oil." },
+  F20D5N3: { slug: "pufa_20_5_epa", name: "EPA (20:5 n-3)", unit: "g", category: "other", description: "Long-chain omega-3 fat — fatty fish, fish oil." },
+  F22D6N3: { slug: "pufa_22_6_dha", name: "DHA (22:6 n-3)", unit: "g", category: "other", description: "Long-chain omega-3 fat — fatty fish; brain/eye tissue." },
+  F20D4N6: { slug: "pufa_20_4", name: "Arachidonic acid (20:4 n-6)", unit: "g", category: "other", description: "Omega-6 fat found in meat, eggs, poultry." },
+  CHOLE: { slug: "cholesterol", name: "Cholesterol", unit: "mg", category: "other", description: "Dietary cholesterol." },
+  STERT: { slug: "sterols_total", name: "Sterols (total)", unit: "mg", category: "other", description: "Plant + animal sterols combined. (Fineli-only — USDA doesn't track this sum.)" },
+  // ── Individual sugars, starch, fiber components ──
+  STARCH: { slug: "starch", name: "Starch", unit: "g", category: "other", description: "Complex carbohydrate. (Fineli-only — USDA doesn't separate this from total carbs.)" },
+  FRUS: { slug: "fructose", name: "Fructose", unit: "g", category: "other", description: "Fruit sugar. (Fineli-only — USDA doesn't break out individual sugars.)" },
+  GLUS: { slug: "glucose", name: "Glucose", unit: "g", category: "other", description: "Blood sugar. (Fineli-only.)" },
+  LACS: { slug: "lactose", name: "Lactose", unit: "g", category: "other", description: "Milk sugar. (Fineli-only.)" },
+  MALS: { slug: "maltose", name: "Maltose", unit: "g", category: "other", description: "Malt sugar. (Fineli-only.)" },
+  SUCS: { slug: "sucrose", name: "Sucrose", unit: "g", category: "other", description: "Table sugar. (Fineli-only.)" },
+  GALS: { slug: "galactose", name: "Galactose", unit: "g", category: "other", description: "Milk sugar component. (Fineli-only.)" },
+  SUGOH: { slug: "sugar_alcohols", name: "Sugar alcohols", unit: "g", category: "other", description: "Polyols — xylitol, sorbitol, etc. (Fineli-only.)" },
+  FIBINS: { slug: "fiber_insoluble", name: "Fiber (insoluble)", unit: "g", category: "other", description: "Insoluble fiber. (Fineli-only — USDA only tracks total.)" },
+  // ── Flavonoids + amino acids (Fineli-only headline nutrients) ──
+  MYRIC: { slug: "myricetin", name: "Myricetin", unit: "µg", category: "other", description: "Flavonoid antioxidant — berries, red wine, onions. (Fineli-only — USDA doesn't track.)" },
+  QUERCE: { slug: "quercetin", name: "Quercetin", unit: "µg", category: "other", description: "Flavonoid antioxidant — onions, apples, capers. (Fineli-only — USDA doesn't track.)" },
+  TRP: { slug: "tryptophan", name: "Tryptophan", unit: "mg", category: "other", description: "Essential amino acid — serotonin/melatonin precursor. (Fineli-only — USDA doesn't track amino acids in basic package.)" },
+  // ── Misc ──
+  ASH: { slug: "ash", name: "Ash", unit: "g", category: "other", description: "Total mineral content (analytical residue after incineration). (Fineli-only — not nutritionally meaningful on its own.)" },
+  NT: { slug: "nitrogen", name: "Nitrogen", unit: "g", category: "other", description: "Total nitrogen (used to calculate protein via N×6.25). (Fineli-only — analytical.)" },
+};
+
 export function slugify(name: string): string {
   return name
     .toLowerCase()
@@ -129,6 +211,17 @@ export function mapUsdaNutrient(
   const known = USDA_TO_SLUG[String(number)];
   if (!known) return null;
   return { ...known, unit: normalizeUnit(unitName) };
+}
+
+// Returns the canonical meta for a known Fineli EUFDNAME code, or null if
+// the code isn't in our map (caller should batch unknowns for LLM naming).
+// `eufdname` is case-insensitive (Fineli CSV uses uppercase). Unit comes from
+// the map itself — Fineli's COMPUNIT column is the source of truth but our
+// map already normalizes (e.g. "UG" → "µg", "KCAL" → "kcal").
+export function mapFineliNutrient(eufdname: string): NutrientMeta | null {
+  const known = FINELI_TO_SLUG[eufdname.toUpperCase()];
+  if (!known) return null;
+  return { ...known };
 }
 
 // Fallback when LLM naming is unavailable — preserves the raw name as-is
@@ -367,6 +460,26 @@ export function convertEnergy(value: number, from: string, to: string): number {
   if (f === "kcal" && t === "kj") return Math.round(value * 4.184 * 100) / 100;
   if (f === "kj" && t === "kcal") return Math.round((value / 4.184) * 100) / 100;
   throw new Error(`convertEnergy: unsupported conversion ${from} → ${to}`);
+}
+
+// Mass unit conversion: g ↔ mg ↔ µg ↔ ug. 1 g = 1000 mg = 1,000,000 µg.
+// Handles the "ug" variant (ASCII) as well as "µg" (Unicode micro sign).
+// Rounds to 6 significant digits to avoid float noise.
+export function convertMass(value: number, from: string, to: string): number {
+  const norm = (u: string) => u.toLowerCase().replace("µ", "u");
+  const f = norm(from);
+  const t = norm(to);
+  if (f === t) return value;
+  const toMicrograms: Record<string, number> = {
+    g: 1_000_000,
+    mg: 1_000,
+    ug: 1,
+  };
+  const fromFactor = toMicrograms[f];
+  const toFactor = toMicrograms[t];
+  if (!fromFactor || !toFactor) throw new Error(`convertMass: unsupported conversion ${from} → ${to}`);
+  const result = (value * fromFactor) / toFactor;
+  return Math.round(result * 1_000_000) / 1_000_000;
 }
 
 // ---- nutrient overlap registry + duplicate scan ----

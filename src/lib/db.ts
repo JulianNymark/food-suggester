@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, unlinkSync } from "node:fs";
+import { mkdirSync, unlinkSync, readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NUTRIENT_SEED } from "@/lib/nutrientSeed";
 import { isValidTimezone, dateInTimezone } from "@/lib/time";
@@ -240,6 +240,105 @@ function runMigrations(db: Database.Database, migrations: Migration[]): void {
   } else {
     console.log(`[db] migrations up to date (${migrations.length} applied, latest version ${migrations.length})`);
   }
+}
+
+// Parse a Fineli CSV line with semicolon delimiter and European decimal
+// (1698,30 → 1698.30). Handles quoted fields containing semicolons.
+function parseFineliCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') inQuotes = false;
+      else cur += ch;
+    } else {
+      if (ch === '"') inQuotes = true;
+      else if (ch === ";") { fields.push(cur); cur = ""; }
+      else cur += ch;
+    }
+  }
+  fields.push(cur);
+  return fields;
+}
+
+// Parse a European decimal number: "1698,30" → 1698.30, "" → null.
+function parseFineliNumber(s: string): number | null {
+  const t = s.trim();
+  if (!t) return null;
+  return Number(t.replace(",", ".")) || null;
+}
+
+// Bulk-load Fineli reference data from CSV files shipped in src/data/fineli/.
+// In production (standalone output), the CSVs are copied to ./fineli-data/
+// (see Dockerfile). In dev, they're at src/data/fineli/.
+function loadFineliData(db: Database.Database): void {
+  const dirs = ["./fineli-data", "./src/data/fineli", "../src/data/fineli"];
+  let fineliDir: string | null = null;
+  for (const d of dirs) {
+    if (existsSync(join(d, "food.csv"))) { fineliDir = d; break; }
+  }
+  if (!fineliDir) {
+    console.warn("[db] migration 17: Fineli CSVs not found — skipping load. Fineli lookup will be unavailable.");
+    return;
+  }
+
+  const readCsv = (name: string): string[] => {
+    const path = join(fineliDir!, name);
+    return readFileSync(path, "utf-8").split(/\r?\n/).filter(Boolean);
+  };
+
+  // Build food ID → name maps from foodname_EN.csv and foodname_FI.csv.
+  const enNames = new Map<number, string>();
+  const fiNames = new Map<number, string>();
+  for (const lang of ["EN", "FI"] as const) {
+    const lines = readCsv(`foodname_${lang}.csv`);
+    for (let i = 1; i < lines.length; i++) {
+      const [idStr, name] = parseFineliCsvLine(lines[i]);
+      const id = Number(idStr);
+      if (Number.isFinite(id) && name) {
+        (lang === "EN" ? enNames : fiNames).set(id, name);
+      }
+    }
+  }
+
+  // Load foods.
+  const foodsLines = readCsv("food.csv");
+  const insertFood = db.prepare(
+    `INSERT OR IGNORE INTO fineli_foods (id, name_en, name_fi, food_type, process, ed_port) VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  let foodCount = 0;
+  const foodTx = db.transaction(() => {
+    for (let i = 1; i < foodsLines.length; i++) {
+      const [idStr, _name, foodType, process, edPortStr] = parseFineliCsvLine(foodsLines[i]);
+      const id = Number(idStr);
+      if (!Number.isFinite(id)) continue;
+      insertFood.run(id, enNames.get(id) ?? null, fiNames.get(id) ?? null, foodType || null, process || null, parseFineliNumber(edPortStr));
+      foodCount++;
+    }
+  });
+  foodTx();
+  console.log(`[db] migration 17: loaded ${foodCount} Fineli foods`);
+
+  // Load component values.
+  const valuesLines = readCsv("component_value.csv");
+  const insertValue = db.prepare(
+    `INSERT OR IGNORE INTO fineli_component_values (food_id, eufdname, best_value, acqtype, methtype) VALUES (?, ?, ?, ?, ?)`,
+  );
+  let valueCount = 0;
+  const valueTx = db.transaction(() => {
+    for (let i = 1; i < valuesLines.length; i++) {
+      const [foodIdStr, eufdname, bestLocStr, acqtype, methtype] = parseFineliCsvLine(valuesLines[i]);
+      const foodId = Number(foodIdStr);
+      if (!Number.isFinite(foodId) || !eufdname) continue;
+      const bestValue = parseFineliNumber(bestLocStr);
+      insertValue.run(foodId, eufdname.toUpperCase(), bestValue, acqtype || null, methtype || null);
+      valueCount++;
+    }
+  });
+  valueTx();
+  console.log(`[db] migration 17: loaded ${valueCount} Fineli component values`);
 }
 
 const MIGRATIONS: Migration[] = [
@@ -496,6 +595,50 @@ const MIGRATIONS: Migration[] = [
         `DELETE FROM ingredient_nutrients WHERE nutrient_slug = 'vitamin_b12_added'`,
       ).run();
       if (b12.changes > 0) console.log(`[db] migration 16: dropped ${b12.changes} 'vitamin_b12_added' rows`);
+    },
+  },
+  {
+    version: 17,
+    description: "fineli: create fineli_foods + fineli_component_values tables and bulk-load Fineli reference data",
+    up: (db) => {
+      // Idempotent: if fineli_foods already has rows, skip. To force a reload
+      // (e.g. after updating the CSVs), bump FINELI_DATA_VERSION.
+      const FINELI_DATA_VERSION = 1;
+      let loaded: { version: number } | undefined;
+      try {
+        loaded = db.prepare(`SELECT version FROM fineli_data_version`).get() as { version: number } | undefined;
+      } catch {
+        // table doesn't exist yet — first run
+        loaded = undefined;
+      }
+      if (loaded && loaded.version === FINELI_DATA_VERSION) return;
+      db.exec(`DROP TABLE IF EXISTS fineli_component_values`);
+      db.exec(`DROP TABLE IF EXISTS fineli_foods`);
+      db.exec(`DROP TABLE IF EXISTS fineli_data_version`);
+      db.exec(`
+        CREATE TABLE fineli_foods (
+          id          INTEGER PRIMARY KEY,
+          name_en     TEXT,
+          name_fi     TEXT,
+          food_type   TEXT,
+          process     TEXT,
+          ed_port     REAL
+        );
+        CREATE TABLE fineli_component_values (
+          food_id     INTEGER NOT NULL REFERENCES fineli_foods(id) ON DELETE CASCADE,
+          eufdname    TEXT NOT NULL,
+          best_value  REAL,
+          acqtype     TEXT,
+          methtype    TEXT,
+          PRIMARY KEY (food_id, eufdname)
+        );
+        CREATE TABLE fineli_data_version (
+          version INTEGER PRIMARY KEY
+        );
+      `);
+      console.log(`[db] migration 17: loading Fineli reference data (this may take a moment)...`);
+      loadFineliData(db);
+      db.prepare(`INSERT INTO fineli_data_version (version) VALUES (?)`).run(FINELI_DATA_VERSION);
     },
   },
 ];

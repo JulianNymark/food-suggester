@@ -37,6 +37,9 @@ COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
+# fineli reference data (bulk-loaded into SQLite at boot)
+COPY --from=builder /app/src/data/fineli ./fineli-data
+
 # data dir for sqlite
 RUN mkdir -p /data && chown -R nextjs:nodejs /app /data
 
