@@ -129,7 +129,7 @@ const get_nutrition_summary = asTool(
 
 const get_nutrition_gaps = asTool(
   "get_nutrition_gaps",
-  "Get the user's nutrient gaps for today (default today, in the user's own timezone). Returns: (1) gaps — all target macros FIRST (energy, protein, carbohydrate, fiber, fat — full status regardless of %, so you always see the macro picture), then under-threshold micros sorted by worst trend_pct. For micros, the gap criterion uses a ROLLING AVERAGE over the nutrient's body-storage window (storage_days), not just today's intake — a single low day doesn't matter if the rolling average is fine. Each gap includes today's % and trend % (rolling avg), plus storage_days and trend_days so you can judge reliability. Ceiling nutrients (sodium, added sugars, saturated fat, cholesterol, trans fat) are EXCLUDED from gaps — being under a ceiling is good, not a gap. (2) ceilings — ceiling nutrients over their soft threshold (over-consumption concerns to watch). (3) has_rdi — false if no RDI values populated yet. Call this before suggesting meals. MACROS ARE THE FOUNDATION: address macro gaps (energy, protein, carbs, fiber, fat) before micro gaps.",
+  "Get the user's nutrient gaps for today (default today, in the user's own timezone). Returns: (1) gaps — all target macros FIRST (energy, protein, carbohydrate, fiber, fat — full status regardless of %, so you always see the macro picture), then under-threshold micros sorted by worst trend_pct. For micros, the gap criterion uses a ROLLING AVERAGE over the nutrient's body-storage window (storage_days), not just today's intake — a single low day doesn't matter if the rolling average is fine. Each gap includes today's % and trend % (rolling avg), plus storage_days, trend_days, and trend_confidence (0–1, = trend_days/storage_days) so you can judge reliability. Ceiling nutrients (sodium, added sugars, saturated fat, cholesterol, trans fat) are EXCLUDED from gaps — being under a ceiling is good, not a gap. (2) preliminary_gaps — under-threshold micros where we don't have enough tracking history yet (trend_confidence < 0.25, i.e. less than a quarter of the storage window observed). The low intake IS real, but it's too early to call a deficiency — the body has stores that last weeks-months. Mention these softly ('your recent X has been low, but we only have N days of data — keep tracking') and DON'T prioritize them for meal suggestions. They promote to `gaps` once enough days accumulate. (3) ceilings — ceiling nutrients over their soft threshold (over-consumption concerns to watch). (4) has_rdi — false if no RDI values populated yet. Call this before suggesting meals. MACROS ARE THE FOUNDATION: address macro gaps (energy, protein, carbs, fiber, fat) before micro gaps.",
   {
     type: "object",
     properties: { date: { type: "string", description: "YYYY-MM-DD, default today in the user's timezone" } },
@@ -1160,7 +1160,11 @@ const suggest_meals = asTool(
 
     const gapsOut = gapsResult.gaps.map((g) => ({
       name: g.name, pct: g.pct, deficit: g.deficit, unit: g.unit, category: g.category,
-      ...(g.storage_days > 1 ? { trend_pct: g.trend_pct, trend_amount: g.trend_amount, storage_days: g.storage_days, trend_days: g.trend_days } : {}),
+      ...(g.storage_days > 1 ? { trend_pct: g.trend_pct, trend_amount: g.trend_amount, storage_days: g.storage_days, trend_days: g.trend_days, trend_confidence: g.trend_confidence } : {}),
+    }));
+    const preliminaryGapsOut = gapsResult.preliminary_gaps.map((g) => ({
+      name: g.name, pct: g.pct, deficit: g.deficit, unit: g.unit, category: g.category,
+      trend_pct: g.trend_pct, trend_amount: g.trend_amount, storage_days: g.storage_days, trend_days: g.trend_days, trend_confidence: g.trend_confidence,
     }));
     const ceilingsOut = gapsResult.ceilings.map((g) => ({ name: g.name, pct: g.pct, amount: g.amount, rdi_value: g.rdi_value, unit: g.unit }));
 
@@ -1169,6 +1173,7 @@ const suggest_meals = asTool(
         date: today,
         macros,
         gaps: gapsOut,
+        preliminary_gaps: preliminaryGapsOut,
         ceilings: ceilingsOut,
         candidates_considered: candidates,
         suggestions: [],
@@ -1180,6 +1185,7 @@ const suggest_meals = asTool(
       date: today,
       macros,
       gaps: gapsOut,
+      preliminary_gaps: preliminaryGapsOut,
       ceilings: ceilingsOut,
       candidates_considered: candidates,
       suggestions,
@@ -1189,7 +1195,7 @@ const suggest_meals = asTool(
 
 // ---- registry ----
 
-const ALL_TOOLS: ToolDef[] = [
+export const ALL_TOOLS: ToolDef[] = [
   get_user_preferences,
   get_user_location,
   get_nutrition_summary,

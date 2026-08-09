@@ -536,6 +536,7 @@ export type NutrientGap = {
   trend_amount: number;    // avg daily intake over the storage window
   trend_pct: number;       // avg daily % RDI over the storage window
   trend_days: number;      // actual days in the window (may be < storage_days if tracking history is shorter)
+  trend_confidence: number; // fraction of the storage window observed (trend_days / storage_days, clamped 0–1). Macros = 1 (today's value is the full picture). Low confidence means the trend is noisy and shouldn't trigger deficiency alarms yet.
 };
 
 export type NutritionGapsResult = {
@@ -546,6 +547,12 @@ export type NutritionGapsResult = {
   // being under a ceiling is good, not a gap. Macros always appear so the
   // agent sees the full macro picture regardless of whether each is technically a gap.
   gaps: NutrientGap[];
+  // Under-threshold micros where we don't yet have enough tracking history to
+  // trust the trend (trend_confidence < MIN_CONFIDENCE). The data is real but
+  // preliminary — the agent should mention these softly ("your recent X has
+  // been low, but we only have N days of data") rather than treating them as
+  // confirmed gaps. Promoted to `gaps` once enough days accumulate.
+  preliminary_gaps: NutrientGap[];
   // Ceiling nutrients over their soft threshold — the concern direction for
   // ceilings is over-consumption, not deficiency. Empty when nothing is over.
   ceilings: NutrientGap[];
@@ -641,7 +648,16 @@ export function nutritionGaps(
 
   const targetMacros: NutrientGap[] = [];
   const microGaps: NutrientGap[] = [];
+  const preliminaryGaps: NutrientGap[] = [];
   const ceilingsOver: NutrientGap[] = [];
+
+  // Minimum fraction of the storage window that must be observed before a
+  // micro gap is treated as a real signal rather than noise. Below this, the
+  // trend is based on too few days to draw deficiency conclusions — e.g. 3
+  // days of low iodine (storage_days=30) is not a deficiency concern when the
+  // thyroid stores 2-3 months of reserves. The nutrient still appears in
+  // preliminary_gaps so the agent can mention it softly.
+  const MIN_TREND_CONFIDENCE = 0.25;
 
   for (const n of summary.nutrients) {
     if (n.rdi_value == null || n.rdi_value <= 0 || n.pct == null) continue;
@@ -651,6 +667,11 @@ export function nutritionGaps(
       : { total: n.amount, days: 1, avg: n.amount };
     const trendPct = Math.round((trend.avg / n.rdi_value) * 1000) / 10;
     const trendAmount = Math.round(trend.avg * 1000) / 1000;
+    // Macros (storage_days=1): today's value IS the full picture → confidence 1.
+    // Micros: confidence = how much of the storage window we've actually observed.
+    const trendConfidence = storageDays > 1
+      ? Math.min(1, Math.round((trend.days / storageDays) * 100) / 100)
+      : 1;
 
     const gap: NutrientGap = {
       slug: n.slug,
@@ -666,6 +687,7 @@ export function nutritionGaps(
       trend_amount: trendAmount,
       trend_pct: trendPct,
       trend_days: trend.days,
+      trend_confidence: trendConfidence,
     };
 
     if (n.rdi_kind === "ceiling") {
@@ -685,7 +707,16 @@ export function nutritionGaps(
       // For micros, use TREND % (rolling average over storage window) as the
       // gap criterion, not today's %. A single low day doesn't matter if the
       // rolling average is fine — the body has stores to cover it.
-      microGaps.push(gap);
+      //
+      // Confidence gate: if we've observed less than MIN_TREND_CONFIDENCE of
+      // the storage window, the trend is too noisy to alarm on. Park it in
+      // preliminary_gaps instead — the agent mentions it softly, and it
+      // promotes to a real gap once enough days accumulate.
+      if (trendConfidence >= MIN_TREND_CONFIDENCE) {
+        microGaps.push(gap);
+      } else {
+        preliminaryGaps.push(gap);
+      }
     }
   }
 
@@ -693,12 +724,15 @@ export function nutritionGaps(
   targetMacros.sort((a, b) => a.pct - b.pct);
   // Micros sorted by trend_pct (persistent gap = more concerning than a single-day miss).
   microGaps.sort((a, b) => a.trend_pct - b.trend_pct);
+  // Preliminary gaps sorted by trend_pct too, then by confidence (lowest first = noisiest).
+  preliminaryGaps.sort((a, b) => a.trend_pct - b.trend_pct || a.trend_confidence - b.trend_confidence);
   ceilingsOver.sort((a, b) => b.pct - a.pct); // worst over-consumption first
 
   return {
     date,
     threshold,
     gaps: [...targetMacros, ...microGaps],
+    preliminary_gaps: preliminaryGaps,
     ceilings: ceilingsOver,
     has_rdi: hasRdi,
   };

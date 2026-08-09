@@ -323,22 +323,24 @@ export const NUTRIENT_SEED: NutrientSeedRow[] = [
   // on request (now cheap thanks to batch extraction).
   // Storage durations from Merck Manual (Professional, Jun 2026) + Wellyme
   // (2024) + ScienceDirect mineral depletion literature:
-  //   - Electrolytes (sodium, potassium, chloride): 1 day — excreted daily,
-  //     no meaningful storage.
+  //   - Electrolytes: sodium/chloride 1 day (excreted daily, no storage),
+  //     potassium 7 days (large intracellular pool ~110g; a few days of low
+  //     intake won't cause symptomatic hypokalemia, but chronic low intake
+  //     matters for BP/stroke/bone — a week's rolling avg is the right window).
   //   - Short-storage water-soluble vitamins (B1: 4-10d, B2/B3/B6: 2-6wk,
   //     C: 2-6wk, biotin: ~14d): 7-14 days.
   //   - Medium-storage (folate: 3-4mo, vitamin D/E/K: months, iodine: wk-mo,
-  //     calcium/magnesium/zinc: wk-mo): 30 days.
+  //     calcium/magnesium/zinc/copper/selenium: wk-mo): 30 days.
   //   - Long-storage (vitamin A: 1-2yr, B12: 3-5yr): 90 days — a 90-day
   //     rolling window captures persistent low intake without requiring
   //     a full year+ of data.
   flat("sodium", "Sodium", "mg", "mineral", "Salt — regulates fluids, blood pressure.", 2300, "ceiling", null, null, 1),
   flat("calcium", "Calcium", "mg", "mineral", "Bones, teeth, muscle function.", 1300, "target", null, null, 30),
-  flat("magnesium", "Magnesium", "mg", "mineral", "Muscle + nerve function, energy production.", 420, "target", null, null, 14),
-  flat("potassium", "Potassium", "mg", "mineral", "Fluid balance, heart rhythm, muscle contractions.", 4700, "target", null, null, 1),
-  flat("zinc", "Zinc", "mg", "mineral", "Immune system, wound healing, taste/smell.", 11, "target", null, null, 14),
-  flat("copper", "Copper", "mg", "mineral", "Iron absorption, nerve function.", 0.9, "target", null, null, 14),
-  flat("selenium", "Selenium", "µg", "mineral", "Antioxidant, thyroid function.", 55, "target", null, null, 14),
+  flat("magnesium", "Magnesium", "mg", "mineral", "Muscle + nerve function, energy production.", 420, "target", null, null, 30),
+  flat("potassium", "Potassium", "mg", "mineral", "Fluid balance, heart rhythm, muscle contractions.", 4700, "target", null, null, 7),
+  flat("zinc", "Zinc", "mg", "mineral", "Immune system, wound healing, taste/smell.", 11, "target", null, null, 30),
+  flat("copper", "Copper", "mg", "mineral", "Iron absorption, nerve function.", 0.9, "target", null, null, 30),
+  flat("selenium", "Selenium", "µg", "mineral", "Antioxidant, thyroid function.", 55, "target", null, null, 30),
   flat("phosphorus", "Phosphorus", "mg", "mineral", "Bones, teeth, energy storage.", 1250, "target", null, null, 30),
   flat("manganese", "Manganese", "mg", "mineral", "Bone formation, metabolism, antioxidant.", 2.3, "target", null, null, 14),
   flat("iodine", "Iodine", "µg", "mineral", "Thyroid hormones, metabolism.", 150, "target", null, null, 30),

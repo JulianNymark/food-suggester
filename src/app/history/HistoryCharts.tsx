@@ -108,16 +108,34 @@ const TREND_SLUGS = [
 ];
 
 // Curated set for the radar — essential micronutrients with established RDIs.
-// Macros are excluded (the stacked bar chart covers them). Kept to 8 so the
-// radar stays readable on mobile.
+// Macros are excluded (the stacked bar chart covers them). Doubled from 8→16
+// to give a fuller picture; kept under ~20 so the radar stays readable on
+// mobile. Selection criteria: physiological importance (common deficiencies
+// first) weighted by storage_days urgency — short-storage nutrients (B1 7d,
+// the 14d cluster: Zn/Cu/Se/Mg/B6/vit C) fluctuate with recent diet, so the
+// radar avg over the range is a live signal; long-storage ones (vit A/B12
+// 90d, vit D/K/E/folate/iodine/calcium 30d) are slower-moving but matter for
+// completeness. Ceiling nutrients (Na, added sugars, satfat, cholesterol)
+// are excluded — "under target" is good for them, not a gap to radar-plot.
+// Covers: all 4 fat-soluble vitamins (A, D, E, K), 4 B-vitamins (B1, B6, B12,
+// folate), 7 minerals (iron, zinc, calcium, magnesium, iodine, selenium,
+// copper).
 const RADAR_SLUGS = [
   "iron",
   "zinc",
   "calcium",
+  "magnesium",
+  "iodine",
+  "selenium",
+  "copper",
   "vitamin_c",
   "vitamin_a",
-  "vitamin_b12",
   "vitamin_d",
+  "vitamin_e",
+  "vitamin_k",
+  "vitamin_b12",
+  "vitamin_b6",
+  "thiamin",
   "folate",
 ];
 
@@ -646,6 +664,7 @@ function binDays(days: DayData[], range: "7" | "30" | "90" | "365"): { label: st
 }
 
 function TrendCharts({ days, range }: { days: DayData[]; range: "7" | "30" | "90" | "365" }) {
+  const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
   const bins = useMemo(() => binDays(days, range), [days, range]);
 
   // Aggregate each bin into a single "average day" for charts.
@@ -707,22 +726,42 @@ function TrendCharts({ days, range }: { days: DayData[]; range: "7" | "30" | "90
     plugins: { legend: { labels: { font: { size: 11 } } } },
   };
 
-  // % RDI line chart — full width, with legend
+  // % RDI line chart — full width, with legend. Hovering a legend item (or
+  // the line itself) emphasizes that dataset: the focused line goes thicker
+  // with points + a subtle fill, all others fade to a muted gray so the eye
+  // locks onto the one you're inspecting.
   const trendData = {
     labels: binLabels,
-    datasets: TREND_SLUGS.map((slug) => ({
-      label: slug.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-      data: trendBySlug(slug),
-      borderColor: TREND_COLORS[slug] ?? "#999",
-      backgroundColor: "transparent",
-      borderWidth: 1.5,
-      pointRadius: 0,
-    })),
+    datasets: TREND_SLUGS.map((slug, i) => {
+      const isEmph = hoveredSlug === slug;
+      const isDim = hoveredSlug !== null && !isEmph;
+      const color = TREND_COLORS[slug] ?? "#999";
+      return {
+        label: slug.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+        data: trendBySlug(slug),
+        borderColor: isDim ? "oklch(0.85 0.005 100)" : color,
+        backgroundColor: isEmph ? color : "transparent",
+        borderWidth: isEmph ? 3 : 1.5,
+        pointRadius: isEmph ? 2.5 : 0,
+        pointHoverRadius: isEmph ? 4 : 0,
+        fill: isEmph,
+        tension: 0.3,
+        order: i,
+      };
+    }),
   };
 
   const trendOptions = {
     responsive: true,
     maintainAspectRatio: false,
+    interaction: { mode: "nearest" as const, intersect: false },
+    onHover: (_e: unknown, elements: { datasetIndex?: number }[]) => {
+      const next =
+        elements.length > 0 && elements[0].datasetIndex != null
+          ? TREND_SLUGS[elements[0].datasetIndex]
+          : null;
+      setHoveredSlug((prev) => (prev === next ? prev : next));
+    },
     scales: {
       x: { grid: { display: false }, ticks: { font: { size: 11 } } },
       y: {
@@ -740,27 +779,39 @@ function TrendCharts({ days, range }: { days: DayData[]; range: "7" | "30" | "90
           boxHeight: 12,
           padding: 8,
         },
+        onHover: (_e: unknown, item: { datasetIndex?: number }) => {
+          const idx = item.datasetIndex;
+          setHoveredSlug(idx != null ? (TREND_SLUGS[idx] ?? null) : null);
+        },
+        onLeave: () => setHoveredSlug(null),
       },
+      tooltip: { mode: "nearest" as const, intersect: false },
     },
   };
 
   // Radar — essential micronutrients only (macros covered by bar chart).
   // Uses the curated RADAR_SLUGS set + short labels for readability.
-  // Averages across all days in the range (not per-bin).
+  // Averages across all days in the range (not per-bin). Always shows every
+  // curated nutrient (0% when no data), mirroring how the trend + macro
+  // charts treat missing days as 0 rather than hiding the slot — a consistent
+  // "this is your full micro picture" shape beats a shape that reshapes itself
+  // as gaps open and close.
   const radarItems = RADAR_SLUGS.map((slug) => {
     const matching = days
       .map((d) => d.nutrients.find((n) => n.slug === slug))
       .filter((n): n is DayNutrient => n != null && n.pct != null);
-    if (matching.length === 0) return null;
-    const avgPct = Math.round(
-      matching.reduce((sum, n) => sum + (n.pct ?? 0), 0) / matching.length,
-    );
+    const avgPct =
+      matching.length === 0
+        ? 0
+        : Math.round(
+            matching.reduce((sum, n) => sum + (n.pct ?? 0), 0) / matching.length,
+          );
     return {
       slug,
-      label: RADAR_LABELS[slug] ?? matching[0].name,
+      label: RADAR_LABELS[slug] ?? matching[0]?.name ?? slug,
       avgPct,
     };
-  }).filter((x): x is { slug: string; label: string; avgPct: number } => x != null);
+  });
 
   const radarData = {
     labels: radarItems.map((r) => r.label),

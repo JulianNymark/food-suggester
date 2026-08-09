@@ -95,8 +95,8 @@ async function buildSystemPrompt(
   const microGaps = gaps.gaps.filter((g) => g.category !== "macro");
   const fmtMacro = (g: { name: string; amount: number; rdi_value: number; unit: string; pct: number; deficit: number }) =>
     `- ${g.name}: ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}% RDI${g.deficit > 0 ? `, deficit ${g.deficit} ${g.unit}` : ""})`;
-  const fmtMicro = (g: { name: string; amount: number; rdi_value: number; unit: string; pct: number; trend_pct: number; trend_amount: number; storage_days: number; trend_days: number }) =>
-    `- ${g.name}: today ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}%), ${g.trend_days}d-avg ${Math.round(g.trend_amount * 10) / 10}/${g.rdi_value} (${g.trend_pct}% RDI${g.storage_days > 1 ? `, ${g.storage_days}d storage` : ""})`;
+  const fmtMicro = (g: { name: string; amount: number; rdi_value: number; unit: string; pct: number; trend_pct: number; trend_amount: number; storage_days: number; trend_days: number; trend_confidence: number }) =>
+    `- ${g.name}: today ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}%), ${g.trend_days}d-avg ${Math.round(g.trend_amount * 10) / 10}/${g.rdi_value} (${g.trend_pct}% RDI${g.storage_days > 1 ? `, ${g.storage_days}d storage` : ""}${g.trend_confidence < 1 ? `, ${Math.round(g.trend_confidence * 100)}% confidence` : ""})`;
   const fmtCeiling = (g: { name: string; amount: number; rdi_value: number; unit: string; pct: number }) =>
     `- ${g.name}: ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}% RDI — over limit)`;
 
@@ -108,6 +108,10 @@ async function buildSystemPrompt(
   if (microGaps.length > 0) {
     sections.push("Micro gaps (persistent low intake over body-storage window — long-term deficiency risk):");
     sections.push(microGaps.map(fmtMicro).join("\n"));
+  }
+  if (gaps.preliminary_gaps.length > 0) {
+    sections.push("Preliminary micro gaps (low intake but NOT ENOUGH TRACKING DATA yet — mention softly, DON'T prioritize for suggestions):");
+    sections.push(gaps.preliminary_gaps.map(fmtMicro).join("\n"));
   }
   if (gaps.ceilings.length > 0) {
     sections.push("Ceilings over limit (reduce these):");
@@ -186,6 +190,7 @@ Call delete_meal or update_meal. "scratch that", "remove it", "it" etc. refer to
 - Before suggesting meals: call get_nutrition_gaps. Use suggest_meals for data-driven ideas, or reason from the gaps yourself. If the gaps list says the nutrients table is empty, call bootstrap_nutrient_rdis first (see RDI rules below).
 - MACROS FIRST: energy, protein, carbohydrate, fiber, fat are the foundation. Address macro gaps before micro gaps. The gaps list always shows macros first; lead suggestions with macro coverage (Greek yogurt for protein, oats for carbs+fiber, nuts for fat+energy), then layer micro-gap coverage as a secondary benefit.
 - MICRO TREND vs TODAY: micro gaps use a ROLLING AVERAGE over the nutrient's body-storage window (storage_days), not just today's intake. A single low day for a long-storage nutrient (B12 stores last years, vitamin A months, vitamin C weeks) is NOT a concern if the rolling average is fine. Prioritize trend_pct for micros — a persistent low trend is the real deficiency signal. storage_days tells you urgency: short (7-14d) = address sooner, long (90d) = less urgent. Macros have storage_days=1 — today's % is the only signal for them.
+- TREND CONFIDENCE + PRELIMINARY GAPS: trend_confidence (0–1) = how much of the storage window we've actually observed (trend_days / storage_days). When confidence < 0.25 (less than a quarter of the storage window), low-intake micros appear in preliminary_gaps INSTEAD of gaps — the low intake is real but it's too early to call a deficiency (the body has weeks-months of stores). Mention these softly ("your recent iodine has been low, but we only have 3 days of data — keep tracking and I'll flag it if it stays low") and DON'T prioritize them for meal suggestions. They promote to real gaps once enough days accumulate.
 
 ## RDI (Recommended Daily Intake) rules
 

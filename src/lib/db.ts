@@ -422,6 +422,24 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 14,
+    description: "nutrients: correct storage_days for potassium (1→7) and magnesium/zinc/copper/selenium (14→30) per Merck Manual depletion timelines",
+    up: (db) => {
+      // Potassium: large intracellular pool (~110g); days-weeks to deplete, not
+      // daily like sodium/chloride. 1-day window caused false alarms on short
+      // tracking histories.
+      db.prepare(`UPDATE nutrients SET storage_days = 7 WHERE slug = 'potassium' AND storage_days = 1`).run();
+      // Magnesium, zinc, copper, selenium: body stores last weeks-months
+      // (Merck: "trace mineral deficiencies do not often develop spontaneously
+      // in adults on ordinary diets" except iodine/iron/zinc). 14 days was
+      // too short — flagged temporary dips the body's stores easily cover.
+      db.prepare(`UPDATE nutrients SET storage_days = 30 WHERE slug = 'magnesium' AND storage_days = 14`).run();
+      db.prepare(`UPDATE nutrients SET storage_days = 30 WHERE slug = 'zinc' AND storage_days = 14`).run();
+      db.prepare(`UPDATE nutrients SET storage_days = 30 WHERE slug = 'copper' AND storage_days = 14`).run();
+      db.prepare(`UPDATE nutrients SET storage_days = 30 WHERE slug = 'selenium' AND storage_days = 14`).run();
+    },
+  },
 ];
 
 // NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs

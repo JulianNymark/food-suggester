@@ -65,6 +65,10 @@ export default async function AdminPage() {
           <Link href="/admin/scan">View duplicate / unit-mismatch findings</Link> — what the
           agent&apos;s <code>scan_data_quality</code> tool sees right now.
         </p>
+        <p className="muted" style={{ marginTop: 6 }}>
+          <Link href="/admin/tools">Tool tester</Link> — run any agent tool with
+          custom args, see the exact JSON the agent receives.
+        </p>
       </section>
 
       <section className="card" style={{ marginTop: "1rem" }}>
