@@ -58,6 +58,9 @@
       Roboto,
       sans-serif;
     line-height: 1.6;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
   }
 
   h1 {
@@ -199,6 +202,8 @@
   max-width: 960px;
   margin: 0 auto;
   padding: 2rem 1.5rem 3rem;
+  flex: 1 0 auto;
+  width: 100%;
 }
 .site-footer {
   max-width: 960px;
