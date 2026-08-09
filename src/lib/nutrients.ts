@@ -1,6 +1,8 @@
-// USDA FoodData Central nutrient numbers → our canonical slug.
-// Source: USDA nutrient numbers (stable, documented). The agent learns RDI
-// values over time; this mapping just normalizes USDA data into our slugs.
+// USDA FoodData Central nutrient NUMBER → our canonical slug.
+// The number (e.g. "208" for Energy, "404" for Thiamin) is the stable,
+// documented USDA nutrient identifier. The internal `id` field (e.g. 1008,
+// 1165) is a database PK that is NOT documented and was the source of a
+// systematic mapping bug — do not key by id.
 // Unknown numbers are stored under a slug derived from the USDA name so the
 // agent can later look up their RDI.
 
@@ -12,91 +14,85 @@ export type NutrientMeta = {
   description?: string;
 };
 
-// USDA nutrient number → canonical slug. Numbers are strings in the full
-// food detail schema but numbers in the search schema; we handle both.
-// USDA returns TWO energy nutrients: #1008 (kcal) and #268 (kJ). We
-// standardize on kcal — only #1008 is mapped here. #268 is deliberately
+// USDA nutrient number → canonical slug. Verified against USDA API ground
+// truth (salmon, spinach, peanut butter, infant formula, mussels, etc.).
+// USDA returns TWO energy nutrients: #208 (kcal) and #268 (kJ). We
+// standardize on kcal — only #208 is mapped here. #268 is deliberately
 // dropped at insert (see insertUsdaNutrients) so a kJ value never creates a
 // duplicate `energy_kj` nutrient nor clobbers the kcal `energy` slot. The
 // known energy_kj→energy overlap is seeded in nutrient_overlaps so
 // scan_data_quality can flag any future recurrence.
 const USDA_TO_SLUG: Record<string, NutrientMeta> = {
-  "1008": { slug: "energy", name: "Energy", unit: "kcal", category: "macro", description: "Calories — fuel for your body." },
-  "1004": { slug: "fat", name: "Total fat", unit: "g", category: "macro", description: "All fats combined (saturated, unsaturated, trans)." },
-  "1005": { slug: "carbohydrate", name: "Carbohydrate", unit: "g", category: "macro", description: "Your body's main energy source — sugars, starches, fiber." },
-  "1003": { slug: "protein", name: "Protein", unit: "g", category: "macro", description: "Builds and repairs muscle, tissue, enzymes." },
-  "1079": { slug: "fiber", name: "Fiber", unit: "g", category: "macro", description: "Indigestible carbs — gut health, fullness, blood sugar." },
-  "2000": { slug: "sugars", name: "Total sugars", unit: "g", category: "other", description: "All simple sugars — natural (fruit/dairy) + added — combined. No official Daily Value exists for this total — the FDA only sets a ceiling for Added Sugars (see above), since natural sugars in whole fruit/dairy aren't capped." },
-  "1235": { slug: "added_sugars", name: "Added sugars", unit: "g", category: "macro", description: "Sugars added during processing/prep — excludes natural sugars in fruit, dairy, etc. This is a ceiling: lower is better." },
-  "1093": { slug: "sodium", name: "Sodium", unit: "mg", category: "mineral", description: "Salt — regulates fluids, blood pressure." },
-  "1087": { slug: "calcium", name: "Calcium", unit: "mg", category: "mineral", description: "Bones, teeth, muscle function." },
-  "1089": { slug: "iron", name: "Iron", unit: "mg", category: "mineral", description: "Carries oxygen in blood; prevents anemia." },
-  "1090": { slug: "magnesium", name: "Magnesium", unit: "mg", category: "mineral", description: "Muscle + nerve function, energy production." },
-  "1092": { slug: "potassium", name: "Potassium", unit: "mg", category: "mineral", description: "Fluid balance, heart rhythm, muscle contractions." },
-  "1095": { slug: "zinc", name: "Zinc", unit: "mg", category: "mineral", description: "Immune system, wound healing, taste/smell." },
-  "1098": { slug: "copper", name: "Copper", unit: "mg", category: "mineral", description: "Iron absorption, nerve function." },
-  "1100": { slug: "selenium", name: "Selenium", unit: "µg", category: "mineral", description: "Antioxidant, thyroid function." },
-  "1097": { slug: "phosphorus", name: "Phosphorus", unit: "mg", category: "mineral", description: "Bones, teeth, energy storage." },
-  "1162": { slug: "vitamin_c", name: "Vitamin C", unit: "mg", category: "vitamin", description: "Immune function, antioxidant, iron absorption." },
-  "1106": { slug: "vitamin_a", name: "Vitamin A", unit: "µg", category: "vitamin", description: "Vision, immune system, skin." },
-  "1114": { slug: "vitamin_d", name: "Vitamin D", unit: "µg", category: "vitamin", description: "Calcium absorption, bone health, immunity." },
-  "1166": { slug: "vitamin_b12", name: "Vitamin B12", unit: "µg", category: "vitamin", description: "Nerve function, red blood cells, DNA." },
-  "1170": { slug: "folate", name: "Folate", unit: "µg", category: "vitamin", description: "Cell division, DNA — critical in pregnancy." },
-  "1165": { slug: "vitamin_b6", name: "Vitamin B6", unit: "mg", category: "vitamin", description: "Brain development, amino acid metabolism." },
-  "1167": { slug: "riboflavin", name: "Riboflavin (B2)", unit: "mg", category: "vitamin", description: "Energy production, skin/eye health." },
-  "1168": { slug: "thiamin", name: "Thiamin (B1)", unit: "mg", category: "vitamin", description: "Energy from carbs, nerve function." },
-  "1109": { slug: "vitamin_e", name: "Vitamin E", unit: "mg", category: "vitamin", description: "Antioxidant — protects cells." },
-  "1110": { slug: "vitamin_k", name: "Vitamin K", unit: "µg", category: "vitamin", description: "Blood clotting, bone health." },
-  "1157": { slug: "niacin", name: "Niacin (B3)", unit: "mg", category: "vitamin", description: "Energy from food, skin/nervous system." },
-  "1185": { slug: "choline", name: "Choline", unit: "mg", category: "other", description: "Brain/nervous system, liver function." },
-  "1169": { slug: "pantothenic_acid", name: "Pantothenic acid (B5)", unit: "mg", category: "vitamin", description: "Energy metabolism, hormone synthesis." },
-  "1190": { slug: "folic_acid", name: "Folic acid", unit: "µg", category: "vitamin", description: "Synthetic folate — cell division, pregnancy-critical." },
-  "1088": { slug: "manganese", name: "Manganese", unit: "mg", category: "mineral", description: "Bone formation, metabolism, antioxidant." },
-  "1101": { slug: "iodine", name: "Iodine", unit: "µg", category: "mineral", description: "Thyroid hormones, metabolism." },
-  "1099": { slug: "molybdenum", name: "Molybdenum", unit: "µg", category: "mineral", description: "Enzyme cofactor — breaks down toxins." },
-  "1102": { slug: "chromium", name: "Chromium", unit: "µg", category: "mineral", description: "Insulin sensitivity, blood sugar." },
-  // Fatty acid breakdowns
-  "1258": { slug: "sfa_total", name: "Saturated fat", unit: "g", category: "other", description: "Solid fats — raise LDL cholesterol." },
-  "1292": { slug: "mufa_total", name: "Monounsaturated fat", unit: "g", category: "other", description: "Healthy fats — olive oil, avocado, nuts. No separate Daily Value (tracked as part of Total fat's AMDR)." },
-  "1293": { slug: "pufa_total", name: "Polyunsaturated fat", unit: "g", category: "other", description: "Essential fats — omega-3 & omega-6. No separate Daily Value (tracked as part of Total fat's AMDR), though two of its components below (linoleic, alpha-linolenic acid) have their own targets." },
-  "1257": { slug: "trans_fat", name: "Trans fat", unit: "g", category: "other", description: "Raises LDL, lowers HDL — no safe level established (not on the FDA Daily Value table); keep as close to zero as possible." },
+  // ── Macros ──
+  "208": { slug: "energy", name: "Energy", unit: "kcal", category: "macro", description: "Calories — fuel for your body." },
+  "204": { slug: "fat", name: "Total fat", unit: "g", category: "macro", description: "All fats combined (saturated, unsaturated, trans)." },
+  "205": { slug: "carbohydrate", name: "Carbohydrate", unit: "g", category: "macro", description: "Your body's main energy source — sugars, starches, fiber." },
+  "203": { slug: "protein", name: "Protein", unit: "g", category: "macro", description: "Builds and repairs muscle, tissue, enzymes." },
+  "291": { slug: "fiber", name: "Fiber", unit: "g", category: "macro", description: "Indigestible carbs — gut health, fullness, blood sugar." },
+  "269": { slug: "sugars", name: "Total sugars", unit: "g", category: "other", description: "All simple sugars — natural (fruit/dairy) + added — combined. No official Daily Value exists for this total — the FDA only sets a ceiling for Added Sugars (see above), since natural sugars in whole fruit/dairy aren't capped." },
+  // ── Minerals ──
+  "307": { slug: "sodium", name: "Sodium", unit: "mg", category: "mineral", description: "Salt — regulates fluids, blood pressure." },
+  "301": { slug: "calcium", name: "Calcium", unit: "mg", category: "mineral", description: "Bones, teeth, muscle function." },
+  "303": { slug: "iron", name: "Iron", unit: "mg", category: "mineral", description: "Carries oxygen in blood; prevents anemia." },
+  "304": { slug: "magnesium", name: "Magnesium", unit: "mg", category: "mineral", description: "Muscle + nerve function, energy production." },
+  "306": { slug: "potassium", name: "Potassium", unit: "mg", category: "mineral", description: "Fluid balance, heart rhythm, muscle contractions." },
+  "309": { slug: "zinc", name: "Zinc", unit: "mg", category: "mineral", description: "Immune system, wound healing, taste/smell." },
+  "312": { slug: "copper", name: "Copper", unit: "mg", category: "mineral", description: "Iron absorption, nerve function." },
+  "317": { slug: "selenium", name: "Selenium", unit: "µg", category: "mineral", description: "Antioxidant, thyroid function." },
+  "305": { slug: "phosphorus", name: "Phosphorus", unit: "mg", category: "mineral", description: "Bones, teeth, energy storage." },
+  "315": { slug: "manganese", name: "Manganese", unit: "mg", category: "mineral", description: "Bone formation, metabolism, antioxidant." },
+  "314": { slug: "iodine", name: "Iodine", unit: "µg", category: "mineral", description: "Thyroid hormones, metabolism." },
+  // ── Vitamins ──
+  "401": { slug: "vitamin_c", name: "Vitamin C", unit: "mg", category: "vitamin", description: "Immune function, antioxidant, iron absorption." },
+  "320": { slug: "vitamin_a", name: "Vitamin A", unit: "µg", category: "vitamin", description: "Vision, immune system, skin." },
+  "328": { slug: "vitamin_d", name: "Vitamin D", unit: "µg", category: "vitamin", description: "Calcium absorption, bone health, immunity." },
+  "418": { slug: "vitamin_b12", name: "Vitamin B12", unit: "µg", category: "vitamin", description: "Nerve function, red blood cells, DNA." },
+  "417": { slug: "folate", name: "Folate", unit: "µg", category: "vitamin", description: "Cell division, DNA — critical in pregnancy." },
+  "415": { slug: "vitamin_b6", name: "Vitamin B6", unit: "mg", category: "vitamin", description: "Brain development, amino acid metabolism." },
+  "405": { slug: "riboflavin", name: "Riboflavin (B2)", unit: "mg", category: "vitamin", description: "Energy production, skin/eye health." },
+  "404": { slug: "thiamin", name: "Thiamin (B1)", unit: "mg", category: "vitamin", description: "Energy from carbs, nerve function." },
+  "323": { slug: "vitamin_e", name: "Vitamin E", unit: "mg", category: "vitamin", description: "Antioxidant — protects cells." },
+  "430": { slug: "vitamin_k", name: "Vitamin K", unit: "µg", category: "vitamin", description: "Blood clotting, bone health." },
+  "406": { slug: "niacin", name: "Niacin (B3)", unit: "mg", category: "vitamin", description: "Energy from food, skin/nervous system." },
+  "421": { slug: "choline", name: "Choline", unit: "mg", category: "other", description: "Brain/nervous system, liver function." },
+  "410": { slug: "pantothenic_acid", name: "Pantothenic acid (B5)", unit: "mg", category: "vitamin", description: "Energy metabolism, hormone synthesis." },
+  "431": { slug: "folic_acid", name: "Folic acid", unit: "µg", category: "vitamin", description: "Synthetic folate — cell division, pregnancy-critical." },
+  // ── Other: water, caffeine, cholesterol ──
+  "255": { slug: "water", name: "Water", unit: "g", category: "other", description: "Moisture content of the food." },
+  "262": { slug: "caffeine", name: "Caffeine", unit: "mg", category: "other", description: "Stimulant — coffee, tea, energy drinks." },
+  "263": { slug: "theobromine", name: "Theobromine", unit: "mg", category: "other", description: "Mild stimulant — chocolate, cocoa." },
   "601": { slug: "cholesterol", name: "Cholesterol", unit: "mg", category: "other", description: "Waxy substance — dietary cholesterol impacts blood cholesterol." },
-  "1057": { slug: "water", name: "Water", unit: "g", category: "other", description: "Moisture content of the food." },
-  // Individual saturated fatty acids — no individual DRI exists for any of
-  // these; only the SFA total (above) has a Daily Value. Kept for ingredient
-  // label completeness / curious users, not as targets.
-  "1259": { slug: "sfa_4_0", name: "Saturated fat 4:0 (butyric acid)", unit: "g", category: "other", description: "Short-chain saturated fat — dairy fat." },
-  "1260": { slug: "sfa_6_0", name: "Saturated fat 6:0 (caproic acid)", unit: "g", category: "other", description: "Short-chain saturated fat — dairy, coconut, palm kernel oil." },
-  "1261": { slug: "sfa_8_0", name: "Saturated fat 8:0 (caprylic acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut, palm kernel oil." },
-  "1262": { slug: "sfa_10_0", name: "Saturated fat 10:0 (capric acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut, palm kernel oil, dairy." },
-  "1263": { slug: "sfa_12_0", name: "Saturated fat 12:0 (lauric acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut oil, palm kernel oil." },
-  "1264": { slug: "sfa_14_0", name: "Saturated fat 14:0 (myristic acid)", unit: "g", category: "other", description: "Saturated fat — dairy, coconut, palm oil." },
-  "1265": { slug: "sfa_16_0", name: "Saturated fat 16:0 (palmitic acid)", unit: "g", category: "other", description: "The most common dietary saturated fat — palm oil, meat, dairy." },
-  "1266": { slug: "sfa_18_0", name: "Saturated fat 18:0 (stearic acid)", unit: "g", category: "other", description: "Saturated fat — cocoa butter, meat, dairy; largely neutral effect on LDL." },
-  // Individual monounsaturated fatty acids — no individual DRI exists for
-  // any of these either; only the MUFA total (above) is tracked, and it has
-  // no Daily Value of its own (see note above).
-  "1275": { slug: "mufa_16_1", name: "Monounsaturated fat 16:1 (palmitoleic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in fish oils, macadamia, sea buckthorn." },
-  "1268": { slug: "mufa_18_1", name: "Monounsaturated fat 18:1 (oleic acid)", unit: "g", category: "other", description: "The main monounsaturated fat in olive oil, avocado, nuts." },
-  "1277": { slug: "mufa_20_1", name: "Monounsaturated fat 20:1 (gadoleic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in fish oils and some seed oils." },
-  "1279": { slug: "mufa_22_1", name: "Monounsaturated fat 22:1 (erucic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in mustard/rapeseed oil; regulated in food due to toxicity at high intake." },
-  // Individual polyunsaturated fatty acids. Two of these ARE essential with
-  // an established NASEM/IOM Adequate Intake (linoleic acid, alpha-linolenic
-  // acid) — seeded with real RDI values in nutrientSeed.ts. The rest
-  // (stearidonic, arachidonic, EPA, DPA, DHA) have NO established DRI in the
-  // US — the IOM Final Report explicitly declines to set one for EPA/DHA —
-  // so they're intentionally left without a target.
-  "1269": { slug: "pufa_18_2", name: "Polyunsaturated fat 18:2 (linoleic acid)", unit: "g", category: "other", description: "Essential omega-6 fat — vegetable oils, nuts, seeds." },
-  "1270": { slug: "pufa_18_3", name: "Polyunsaturated fat 18:3 (alpha-linolenic acid)", unit: "g", category: "other", description: "Essential omega-3 fat — flaxseed, walnuts, canola oil." },
-  "1276": { slug: "pufa_18_4", name: "Polyunsaturated fat 18:4 (stearidonic acid)", unit: "g", category: "other", description: "Omega-3 fat found in some seed oils and fish." },
-  "1271": { slug: "pufa_20_4", name: "Polyunsaturated fat 20:4 (arachidonic acid)", unit: "g", category: "other", description: "Omega-6 fat found in meat, eggs, poultry." },
-  "1278": { slug: "pufa_20_5_epa", name: "Polyunsaturated fat 20:5 n-3 (EPA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — fatty fish, fish oil." },
-  "1280": { slug: "pufa_22_5_dpa", name: "Polyunsaturated fat 22:5 n-3 (DPA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — intermediate between EPA and DHA." },
-  "1272": { slug: "pufa_22_6_dha", name: "Polyunsaturated fat 22:6 n-3 (DHA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — fatty fish; critical structural fat in brain/eye tissue." },
-  // Folate variants
-  "1177": { slug: "folate_food", name: "Folate (food)", unit: "µg", category: "vitamin", description: "Naturally occurring folate in food." },
-  "1178": { slug: "folate_dfe", name: "Folate (DFE)", unit: "µg", category: "vitamin", description: "Dietary Folate Equivalents — natural + synthetic combined." },
-  // Carotenes
+  // ── Fatty acid totals ──
+  "606": { slug: "sfa_total", name: "Saturated fat", unit: "g", category: "other", description: "Solid fats — raise LDL cholesterol." },
+  "645": { slug: "mufa_total", name: "Monounsaturated fat", unit: "g", category: "other", description: "Healthy fats — olive oil, avocado, nuts. No separate Daily Value (tracked as part of Total fat's AMDR)." },
+  "646": { slug: "pufa_total", name: "Polyunsaturated fat", unit: "g", category: "other", description: "Essential fats — omega-3 & omega-6. No separate Daily Value (tracked as part of Total fat's AMDR), though two of its components below (linoleic, alpha-linolenic acid) have their own targets." },
+  "605": { slug: "trans_fat", name: "Trans fat", unit: "g", category: "other", description: "Raises LDL, lowers HDL — no safe level established (not on the FDA Daily Value table); keep as close to zero as possible." },
+  // ── Individual saturated fatty acids ──
+  "607": { slug: "sfa_4_0", name: "Saturated fat 4:0 (butyric acid)", unit: "g", category: "other", description: "Short-chain saturated fat — dairy fat." },
+  "608": { slug: "sfa_6_0", name: "Saturated fat 6:0 (caproic acid)", unit: "g", category: "other", description: "Short-chain saturated fat — dairy, coconut, palm kernel oil." },
+  "609": { slug: "sfa_8_0", name: "Saturated fat 8:0 (caprylic acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut, palm kernel oil." },
+  "610": { slug: "sfa_10_0", name: "Saturated fat 10:0 (capric acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut, palm kernel oil, dairy." },
+  "611": { slug: "sfa_12_0", name: "Saturated fat 12:0 (lauric acid)", unit: "g", category: "other", description: "Medium-chain saturated fat — coconut oil, palm kernel oil." },
+  "612": { slug: "sfa_14_0", name: "Saturated fat 14:0 (myristic acid)", unit: "g", category: "other", description: "Saturated fat — dairy, coconut, palm oil." },
+  "613": { slug: "sfa_16_0", name: "Saturated fat 16:0 (palmitic acid)", unit: "g", category: "other", description: "The most common dietary saturated fat — palm oil, meat, dairy." },
+  "614": { slug: "sfa_18_0", name: "Saturated fat 18:0 (stearic acid)", unit: "g", category: "other", description: "Saturated fat — cocoa butter, meat, dairy; largely neutral effect on LDL." },
+  // ── Individual monounsaturated fatty acids ──
+  "626": { slug: "mufa_16_1", name: "Monounsaturated fat 16:1 (palmitoleic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in fish oils, macadamia, sea buckthorn." },
+  "617": { slug: "mufa_18_1", name: "Monounsaturated fat 18:1 (oleic acid)", unit: "g", category: "other", description: "The main monounsaturated fat in olive oil, avocado, nuts." },
+  "628": { slug: "mufa_20_1", name: "Monounsaturated fat 20:1 (gadoleic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in fish oils and some seed oils." },
+  "630": { slug: "mufa_22_1", name: "Monounsaturated fat 22:1 (erucic acid)", unit: "g", category: "other", description: "Monounsaturated fat found in mustard/rapeseed oil; regulated in food due to toxicity at high intake." },
+  // ── Individual polyunsaturated fatty acids ──
+  "618": { slug: "pufa_18_2", name: "Polyunsaturated fat 18:2 (linoleic acid)", unit: "g", category: "other", description: "Essential omega-6 fat — vegetable oils, nuts, seeds." },
+  "619": { slug: "pufa_18_3", name: "Polyunsaturated fat 18:3 (alpha-linolenic acid)", unit: "g", category: "other", description: "Essential omega-3 fat — flaxseed, walnuts, canola oil." },
+  "627": { slug: "pufa_18_4", name: "Polyunsaturated fat 18:4 (stearidonic acid)", unit: "g", category: "other", description: "Omega-3 fat found in some seed oils and fish." },
+  "620": { slug: "pufa_20_4", name: "Polyunsaturated fat 20:4 (arachidonic acid)", unit: "g", category: "other", description: "Omega-6 fat found in meat, eggs, poultry." },
+  "629": { slug: "pufa_20_5_epa", name: "Polyunsaturated fat 20:5 n-3 (EPA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — fatty fish, fish oil." },
+  "631": { slug: "pufa_22_5_dpa", name: "Polyunsaturated fat 22:5 n-3 (DPA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — intermediate between EPA and DHA." },
+  "621": { slug: "pufa_22_6_dha", name: "Polyunsaturated fat 22:6 n-3 (DHA)", unit: "g", category: "other", description: "Long-chain omega-3 fat — fatty fish; critical structural fat in brain/eye tissue." },
+  // ── Folate variants ──
+  "432": { slug: "folate_food", name: "Folate (food)", unit: "µg", category: "vitamin", description: "Naturally occurring folate in food." },
+  "435": { slug: "folate_dfe", name: "Folate (DFE)", unit: "µg", category: "vitamin", description: "Dietary Folate Equivalents — natural + synthetic combined." },
+  // ── Carotenes ──
   "321": { slug: "carotene_beta", name: "Beta-carotene", unit: "µg", category: "other", description: "Plant pigment — converts to Vitamin A." },
   "322": { slug: "carotene_alpha", name: "Alpha-carotene", unit: "µg", category: "other", description: "Plant pigment — converts to Vitamin A." },
   "337": { slug: "lycopene", name: "Lycopene", unit: "µg", category: "other", description: "Antioxidant — tomatoes, red fruits." },

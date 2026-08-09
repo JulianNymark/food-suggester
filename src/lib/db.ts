@@ -440,6 +440,64 @@ const MIGRATIONS: Migration[] = [
       db.prepare(`UPDATE nutrients SET storage_days = 30 WHERE slug = 'selenium' AND storage_days = 14`).run();
     },
   },
+  {
+    version: 15,
+    description: "ingredients: clear USDA-sourced B-vitamin + mineral rows that were stored under wrong slugs due to USDA_TO_SLUG map keyed by internal ids instead of nutrient numbers",
+    up: (db) => {
+      // The old USDA_TO_SLUG map was keyed by USDA internal nutrient IDs
+      // (e.g. 1165) instead of stable nutrient numbers (e.g. "404"). This
+      // caused systematic mislabeling: thiamin values stored as vitamin_b6,
+      // riboflavin as vitamin_b12, niacin as riboflavin, etc. Agent-corrected
+      // rows (source='agent') are left alone — only source='usda' rows are
+      // cleared so they re-fetch correctly on next access.
+      const affected = [
+        "thiamin", "riboflavin", "niacin", "vitamin_b6", "vitamin_b12",
+        "folate", "pantothenic_acid", "folic_acid", "folate_food", "folate_dfe",
+        "vitamin_k", "choline", "selenium", "phosphorus", "manganese",
+        "iodine", "water", "caffeine", "theobromine", "cholesterol",
+        "carotene_beta", "carotene_alpha", "lycopene", "lutein_zeaxanthin",
+        "trans_fat", "sfa_total", "mufa_total", "pufa_total",
+        "sfa_4_0", "sfa_6_0", "sfa_8_0", "sfa_10_0", "sfa_12_0",
+        "sfa_14_0", "sfa_16_0", "sfa_18_0",
+        "mufa_16_1", "mufa_18_1", "mufa_20_1", "mufa_22_1",
+        "pufa_18_2", "pufa_18_3", "pufa_18_4", "pufa_20_4",
+        "pufa_20_5_epa", "pufa_22_5_dpa", "pufa_22_6_dha",
+      ];
+      const placeholders = affected.map(() => "?").join(",");
+      const result = db.prepare(
+        `DELETE FROM ingredient_nutrients
+         WHERE source = 'usda'
+           AND nutrient_slug IN (${placeholders})`,
+      ).run(...affected);
+      if (result.changes > 0) {
+        console.log(`[db] migration 15: cleared ${result.changes} mislabeled USDA nutrient rows (will re-fetch on next access)`);
+      }
+    },
+  },
+  {
+    version: 16,
+    description: "ingredients: collapse stray LLM-namer slugs (carbohydrates→carbohydrate, saturated_fat→sfa_total, vitamin_b12_added→vitamin_b12)",
+    up: (db) => {
+      // The LLM nutrient namer occasionally produced variant slugs that don't
+      // match the canonical USDA-derived ones. Merge them into the canonical
+      // slug so they join against seeded RDI values.
+      // 'carbohydrates' (plural) → 'carbohydrate'
+      const carb = db.prepare(
+        `UPDATE ingredient_nutrients SET nutrient_slug = 'carbohydrate' WHERE nutrient_slug = 'carbohydrates'`,
+      ).run();
+      if (carb.changes > 0) console.log(`[db] migration 16: merged ${carb.changes} 'carbohydrates' → 'carbohydrate'`);
+      // 'saturated_fat' → 'sfa_total'
+      const sat = db.prepare(
+        `UPDATE ingredient_nutrients SET nutrient_slug = 'sfa_total' WHERE nutrient_slug = 'saturated_fat'`,
+      ).run();
+      if (sat.changes > 0) console.log(`[db] migration 16: merged ${sat.changes} 'saturated_fat' → 'sfa_total'`);
+      // 'vitamin_b12_added' → drop (we don't track B12 added separately)
+      const b12 = db.prepare(
+        `DELETE FROM ingredient_nutrients WHERE nutrient_slug = 'vitamin_b12_added'`,
+      ).run();
+      if (b12.changes > 0) console.log(`[db] migration 16: dropped ${b12.changes} 'vitamin_b12_added' rows`);
+    },
+  },
 ];
 
 // NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs

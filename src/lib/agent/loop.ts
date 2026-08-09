@@ -342,7 +342,7 @@ export async function runAgentLoop(opts: {
       if (msg.content) {
         log.info("agent.loop.reasoning", {
           iter: i,
-          text: preview(msg.content, 300),
+          text: msg.content,
         });
       }
       log.debug("agent.loop.tool_calls", {

@@ -155,16 +155,17 @@ export type FoodCandidate = {
   }[];
 };
 
-// USDA nutrient number → our slug, for the snapshot. Only the macros that
-// help tell foods apart at a glance.
+// USDA nutrient NUMBER → our slug, for the snapshot. Only the macros that
+// help tell foods apart at a glance. Keyed by nutrient NUMBER (the stable
+// documented identifier), matching the search response's nutrientNumber field.
 const SNAPSHOT_NUMBERS: Record<string, string> = {
-  "1008": "energy",
-  "1003": "protein",
-  "1004": "fat",
-  "1005": "carbohydrate",
-  "1079": "fiber",
-  "2000": "sugars",
-  "1235": "added_sugars",
+  "208": "energy",
+  "203": "protein",
+  "204": "fat",
+  "205": "carbohydrate",
+  "291": "fiber",
+  "269": "sugars",
+  "539": "added_sugars",
 };
 
 export async function searchFoodCandidates(

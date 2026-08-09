@@ -316,18 +316,15 @@ async function insertUsdaNutrients(
   for (const entry of entries) {
     const amount = getAmount(entry);
     if (!amount || amount <= 0) continue;
-    // USDA #268 is "Energy" in kilojoules — the same quantity as #1008
+    // USDA #268 is "Energy" in kilojoules — the same quantity as #208
     // (kcal), which we map to `energy`. We standardize on kcal, so drop #268
     // here; otherwise it falls through to the LLM namer and creates a
     // duplicate `energy_kj` nutrient (or clobbers the kcal `energy` slot).
-    // Check both the stable nutrient number ("268") and the nutrient id
-    // (1062 — the detail path may not carry the number) for robustness.
     const num = String(entry.nutrientNumber ?? "");
-    const id = String(entry.nutrientId);
-    if (num === "268" || id === "1062") {
+    if (num === "268") {
       continue;
     }
-    const meta = mapUsdaNutrient(entry.nutrientId, entry.unitName);
+    const meta = mapUsdaNutrient(entry.nutrientNumber ?? entry.nutrientId, entry.unitName);
     if (meta) {
       known.push({ entry, meta });
     } else {
