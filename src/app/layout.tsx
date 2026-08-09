@@ -106,6 +106,11 @@ export default async function RootLayout({
         </header>
         <main className="site-main">{children}</main>
         <MaybeTimezoneSync />
+        <footer className="site-footer">
+          <a className="muted" href="https://chakra.fly.dev/j/food-suggester">
+            Source code
+          </a>
+        </footer>
       </body>
     </html>
   );
