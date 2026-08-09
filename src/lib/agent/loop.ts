@@ -25,7 +25,7 @@ const MAX_ITERATIONS = 25;
 // meaningfully affecting cost on lighter iterations (which stop early when
 // they emit tool_calls). Input tokens (tool results fed back) are not capped
 // here — they're cheap and the agent needs the full picture to act.
-const MAX_COMPLETION_TOKENS = 8000;
+const MAX_COMPLETION_TOKENS = 20000;
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -55,14 +55,19 @@ async function buildSystemPrompt(
   const prefLines: string[] = [];
   if (prefs.diet) prefLines.push(`Diet: ${prefs.diet}`);
   if (prefs.allergies) prefLines.push(`Allergies: ${prefs.allergies}`);
-  if (prefs.disliked_ingredients) prefLines.push(`Dislikes: ${prefs.disliked_ingredients}`);
+  if (prefs.disliked_ingredients)
+    prefLines.push(`Dislikes: ${prefs.disliked_ingredients}`);
   if (prefs.quick_easy) prefLines.push("Prefers quick & easy meals.");
   if (prefs.notes) prefLines.push(`Notes: ${prefs.notes}`);
   prefLines.push(
     `Body weight: ${prefs.weight_kg}kg${prefs.weight_kg_set ? "" : " (default — not set by user)"}.`,
   );
-  prefLines.push(`Age: ${prefs.age}${prefs.age_set ? "" : " (default — not set by user)"}.`);
-  prefLines.push(`Height: ${prefs.height_cm}cm${prefs.height_cm_set ? "" : " (default — not set by user)"}.`);
+  prefLines.push(
+    `Age: ${prefs.age}${prefs.age_set ? "" : " (default — not set by user)"}.`,
+  );
+  prefLines.push(
+    `Height: ${prefs.height_cm}cm${prefs.height_cm_set ? "" : " (default — not set by user)"}.`,
+  );
   prefLines.push(
     `Activity level: ${prefs.activity_level}${prefs.activity_level_set ? "" : " (default — not set by user)"}.`,
   );
@@ -78,14 +83,19 @@ async function buildSystemPrompt(
   // real global population so the agent doesn't burn a research round trip
   // re-deriving data that's already there.
   const { with_rdi: globallyPopulated } = getDb()
-    .prepare(`SELECT COUNT(*) AS with_rdi FROM nutrients WHERE rdi_value IS NOT NULL`)
+    .prepare(
+      `SELECT COUNT(*) AS with_rdi FROM nutrients WHERE rdi_value IS NOT NULL`,
+    )
     .get() as { with_rdi: number };
 
   const gapLines =
     gaps.gaps.length > 0
       ? gaps.gaps
           .slice(0, 8)
-          .map((g) => `- ${g.name}: ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}% RDI, deficit ${g.deficit} ${g.unit})`)
+          .map(
+            (g) =>
+              `- ${g.name}: ${g.amount}/${g.rdi_value} ${g.unit} (${g.pct}% RDI, deficit ${g.deficit} ${g.unit})`,
+          )
           .join("\n")
       : gaps.has_rdi
         ? "None — all tracked nutrients are above 80% RDI today."
@@ -168,7 +178,11 @@ export async function runAgentLoop(opts: {
   turnId?: number; // assistant chat_turn row to stream incremental transcript into
 }): Promise<AgentResult> {
   const llm = getLlm();
-  const ctx: ToolCtx = { userId: opts.userId, isAdmin: opts.isAdmin, locale: opts.locale ?? null };
+  const ctx: ToolCtx = {
+    userId: opts.userId,
+    isAdmin: opts.isAdmin,
+    locale: opts.locale ?? null,
+  };
   const { tools, dispatch } = buildTools(ctx);
 
   // Incremental transcript persistence: each tool call appends to the
@@ -211,12 +225,13 @@ export async function runAgentLoop(opts: {
       temperature: 0.3,
       max_tokens: MAX_COMPLETION_TOKENS,
       // OpenRouter-specific: pin to the user's selected providers.
-      ...(providerOrder ? { provider: { order: providerOrder, allow_fallbacks: false } } : {}),
+      ...(providerOrder
+        ? { provider: { order: providerOrder, allow_fallbacks: false } }
+        : {}),
     } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming);
 
     const usage = res.usage as
-      | (OpenAI.CompletionUsage & { cost?: number })
-      | undefined;
+      (OpenAI.CompletionUsage & { cost?: number }) | undefined;
     if (usage) {
       recordLlmUsage({
         userId: opts.userId,
@@ -243,7 +258,9 @@ export async function runAgentLoop(opts: {
       log.debug("agent.loop.tool_calls", {
         iter: i,
         count: calls.length,
-        tools: calls.map((c) => (c.type === "function" ? c.function?.name : c.type)),
+        tools: calls.map((c) =>
+          c.type === "function" ? c.function?.name : c.type,
+        ),
       });
       messages.push(msg);
       for (const call of calls) {
@@ -264,14 +281,22 @@ export async function runAgentLoop(opts: {
         let result: unknown;
         const fn = name ? dispatch[name] : undefined;
         if (!fn) {
-          result = { error: { code: "unknown_tool", message: `No tool named "${name}".` } };
+          result = {
+            error: {
+              code: "unknown_tool",
+              message: `No tool named "${name}".`,
+            },
+          };
           log.warn("agent.loop.unknown_tool", { tool: name });
         } else {
           try {
             result = await fn(args);
           } catch (e) {
             result = {
-              error: { code: "tool_error", message: (e as Error).message ?? String(e) },
+              error: {
+                code: "tool_error",
+                message: (e as Error).message ?? String(e),
+              },
             };
             log.error("agent.loop.tool_error", {
               tool: name,
@@ -309,7 +334,8 @@ export async function runAgentLoop(opts: {
     let reply = (msg.content ?? "").trim();
     const finishReason = res.choices[0]?.finish_reason ?? "unknown";
     if (finishReason === "length") {
-      reply += "\n\n_(reply was truncated by token limit — ask me to continue)_";
+      reply +=
+        "\n\n_(reply was truncated by token limit — ask me to continue)_";
       log.warn("agent.loop.truncated", { iter: i, reply_len: reply.length });
     }
     log.info("agent.loop.done", {
@@ -322,10 +348,13 @@ export async function runAgentLoop(opts: {
     return { reply, transcript, iterations: i };
   }
 
-  log.warn("agent.loop.max_iterations", { iters: MAX_ITERATIONS, tools_called: transcript.length });
+  log.warn("agent.loop.max_iterations", {
+    iters: MAX_ITERATIONS,
+    tools_called: transcript.length,
+  });
   return {
     reply:
-      "I hit my tool-call limit without finishing. Try asking more directly — e.g. \"log: a bowl of rice and lentils\" or \"what am I short on today?\".",
+      'I hit my tool-call limit without finishing. Try asking more directly — e.g. "log: a bowl of rice and lentils" or "what am I short on today?".',
     transcript,
     iterations: MAX_ITERATIONS,
   };
