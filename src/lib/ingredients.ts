@@ -6,6 +6,7 @@ import { extractIngredientNutrition, extractNutrientMeta } from "@/lib/extract";
 import type { NutrientMeta } from "@/lib/nutrients";
 import { searchBestFineliMatch, getFineliNutrients } from "@/lib/fineli";
 import { log } from "@/lib/log";
+import { ratio as fuzzRatio, partial_ratio as fuzzPartialRatio, token_set_ratio as fuzzTokenSetRatio } from "fuzzball";
 
 function normalizeUnit(usdaUnit: string): string {
   const u = usdaUnit.toUpperCase();
@@ -48,6 +49,10 @@ export type StoredIngredient = {
   verification_status: VerificationStatus;
   agent_verified_at: string | null;
   verification_notes: string | null;
+  // Fuzzy match score 0-1, only populated by searchIngredients /
+  // searchFineliFoods when the row was returned as a candidate for a query.
+  // Absent on direct lookups (getIngredientById/getIngredientByName).
+  score?: number;
   nutrients: {
     slug: string;
     name: string;
@@ -137,6 +142,35 @@ export function normalizeForMatch(name: string): string {
     .replace(/s$/, "");
 }
 
+// Fuzzy similarity between a query and a stored name (0-1, higher = better).
+// Takes the max of three complementary fuzzball metrics on the
+// normalizeForMatch output (qualifier words like "bar/piece/raw/fresh/cooked/
+// dried/the/a/an" stripped, diacritics folded, trailing plural 's' stripped):
+//   - ratio:            Levenshtein distance ("cottage" vs "cottoge" → ~0.86)
+//   - partial_ratio:    best alignment of the shorter inside the longer
+//                       ("cheese" inside "tine mager cottage cheese vanilje" → 1.0)
+//   - token_set_ratio:  set-based, catches word reordering + extra words
+//                       ("cottage cheese" vs "tine mager cottage cheese vanilje" → 1.0)
+// partial_ratio is what makes a single-word query like "cheese" or "cottage"
+// match a long stored name like "Tine mager cottage cheese vanilje" — the
+// prefix-only LIKE that searchIngredients used before missed it entirely.
+// Returns 0 for empty/whitespace queries or candidates. Shared with
+// ingredientSimilarity in nutrients.ts so dup-detection and search use the
+// SAME scoring + normalizer — qualifier words are always stripped.
+export function fuzzyNameScore(query: string, candidate: string): number {
+  const q = normalizeForMatch(query);
+  const c = normalizeForMatch(candidate);
+  if (!q || !c) return 0;
+  const opts = { full_process: false };
+  return (
+    Math.max(
+      fuzzRatio(q, c, opts),
+      fuzzPartialRatio(q, c, opts),
+      fuzzTokenSetRatio(q, c, opts),
+    ) / 100
+  );
+}
+
 // Find a stored ingredient whose normalized name matches the input's normalized
 // form. If multiple matches, prefers ingredients the user has actually used in
 // their own meals (people tend to buy/eat the same things repeatedly), then
@@ -186,17 +220,40 @@ export function getIngredientByName(name: string): StoredIngredient | null {
   return row ? rowToIngredient(row) : null;
 }
 
+// Minimum fuzzy score (0-1) for a stored ingredient to be returned by
+// searchIngredients. 0.5 drops obvious non-matches while still surfacing
+// typos, partial-word queries ("cheese" matching "Tine mager cottage cheese
+// vanilje" via partial_ratio → 1.0), and word-reordered matches — all of
+// which the previous prefix-only LIKE missed.
+const SEARCH_MIN_SCORE = 0.5;
+
+// Fuzzy search the stored ingredients by name. Returns up to `limit`
+// candidates, each annotated with `score` (0-1, higher = better match),
+// sorted best-first. Catches:
+//   - typos ("cottage chese" → "Tine mager cottage cheese vanilje")
+//   - single-word queries against multi-word names ("cheese" → same row,
+//     via partial_ratio → 1.0)
+//   - reordered/extra words ("cottage cheese" → same row, via token_set_ratio → 1.0)
+// The previous prefix-only LIKE (`name LIKE q + '%'`) missed all three cases
+// because the stored name starts with "Tine", not "cottage"/"cheese".
+// Loads all rows then scores in memory — fine for the ingredient table's
+// size (tens to low-thousands). The DB is local, no network round-trip.
 export function searchIngredients(q: string, limit = 50): StoredIngredient[] {
   const db = getDb();
   const rows = db
-    .prepare(
-      `SELECT ${INGREDIENT_COLS}
-       FROM ingredients
-       WHERE name LIKE ? ESCAPE '\\'
-       ORDER BY name LIMIT ?`,
-    )
-    .all(q.replace(/[%_\\]/g, "\\$&") + "%", limit) as StoredIngredient[];
-  return rows.map(rowToIngredient);
+    .prepare(`SELECT ${INGREDIENT_COLS} FROM ingredients ORDER BY name`)
+    .all() as StoredIngredient[];
+  const scored = rows
+    .map((row) => ({ row, score: fuzzyNameScore(q, row.name) }))
+    .filter((x) => x.score >= SEARCH_MIN_SCORE)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ row, score }) => {
+      const ingredient = rowToIngredient(row);
+      ingredient.score = score;
+      return ingredient;
+    });
+  return scored;
 }
 
 export async function lookupIngredient(

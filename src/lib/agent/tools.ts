@@ -413,7 +413,7 @@ const search_fineli_foods = asTool(
     properties: {
       query: {
         type: "string",
-        description: "Search query for Fineli. Uses fuzzy normalized matching (case/accent/plural-insensitive). English names are primary; Finnish names are a fallback. Common foods (banana, oats, chicken breast) match well; branded products may not exist in Fineli.",
+        description: "Search query for Fineli. Uses fuzzball fuzzy matching (max of ratio/partial_ratio/token_set_ratio, case/accent/plural-insensitive). Any word from the name works in any order, and typos are tolerated. English names are primary; Finnish names are a fallback (best score wins). Common foods (banana, oats, chicken breast) match well; branded products may not exist in Fineli.",
       },
       limit: { type: "integer", description: "Max results, default 8, max 12." },
     },
@@ -435,11 +435,11 @@ const search_fineli_foods = asTool(
 
 const search_ingredients = asTool(
   "search_ingredients",
-  "Search stored ingredients by name prefix. Use to find what's already in the DB before looking one up online.",
+  "Fuzzy-search stored ingredients by name. Returns up to `limit` candidates, each with a `score` (0-1, higher = better match), best-first. Use to find what's already in the DB before looking one up online. Matches typos, single-word queries against multi-word names (e.g. 'cheese' finds 'Tine mager cottage cheese vanilje'), and word-reordered/extra-word names — so query with whatever word you remember from the name, in any order. Results with score < 0.5 are filtered out as noise.",
   {
     type: "object",
     properties: {
-      q: { type: "string", description: "Name prefix to search (e.g. 'chick')." },
+      q: { type: "string", description: "Name (or fragment) to search. Any word from the stored name works — order doesn't matter. e.g. 'cheese', 'cottage', 'tine cottage'." },
       limit: { type: "integer", description: "Max results, default 50, max 50." },
     },
     required: ["q"],

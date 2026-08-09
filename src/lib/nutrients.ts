@@ -243,7 +243,7 @@ export function fallbackNutrientMeta(
 import { getDb } from "@/lib/db";
 import { webSearch, webFetch } from "@/lib/websearch";
 import { extractNutrientRdi, extractBatchRdis } from "@/lib/extract";
-import { ratio as fuzzRatio, partial_ratio as fuzzPartialRatio, token_set_ratio as fuzzTokenSetRatio } from "fuzzball";
+import { fuzzyNameScore, normalizeForMatch } from "@/lib/ingredients";
 
 export type NutrientRow = {
   slug: string;
@@ -549,40 +549,15 @@ export type DuplicateFinding = {
   hint: string;
 };
 
-// Normalize an ingredient name for near-duplicate detection: lowercase,
-// strip diacritics (å→a, é→e), drop non-alphanumerics. "Café au lait" →
-// "cafeaulait", "råkost" → "rakost", "Snickers Bar" → "snickersbar".
-export function normalizeIngredientName(name: string): string {
-  return name
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "")
-    .trim();
-}
-
-// Fuzzy similarity between two ingredient names (0-1). Takes the max of
-// three complementary fuzzball metrics on the normalized names:
-//   - ratio: Levenshtein-based, catches typos ("pate" vs "patee" → 0.91)
-//   - partial_ratio: best alignment of shorter within longer
-//     ("vegan pate" in "my favourite vegan pate" → 100)
-//   - token_set_ratio: set-based, catches word reordering + extra words
-//     ("chicken breast" vs "breast chicken" → 100)
-// Returns 1.0 for exact-normalization matches (handled by the caller via
-// duplicate_ingredient, not this function — but the score is correct anyway).
+// Fuzzy similarity between two ingredient names (0-1). Delegates to
+// fuzzyNameScore so dup-detection and search use the SAME scoring + the SAME
+// normalizer (normalizeForMatch: qualifier words like "bar/piece/raw/fresh/
+// cooked/dried/the/a/an" stripped, diacritics folded, trailing plural 's'
+// stripped). Returns 1.0 for exact-normalization matches (handled by the
+// caller via duplicate_ingredient, not this function — but the score is
+// correct anyway).
 export function ingredientSimilarity(nameA: string, nameB: string): number {
-  const a = normalizeIngredientName(nameA);
-  const b = normalizeIngredientName(nameB);
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  const opts = { full_process: false };
-  return (
-    Math.max(
-      fuzzRatio(a, b, opts),
-      fuzzPartialRatio(a, b, opts),
-      fuzzTokenSetRatio(a, b, opts),
-    ) / 100
-  );
+  return fuzzyNameScore(nameA, nameB);
 }
 
 // Targeted scan of a SINGLE ingredient — overlap conflicts + unit mismatches
@@ -822,15 +797,16 @@ export function scanDataQuality(): DuplicateFinding[] {
   }
 
   // 5. Near-duplicate ingredient names: normalize (lowercase, strip
-  // diacritics, drop non-alphanumerics) and group ingredients that collide.
-  // "Café" and "cafe" normalize to the same key → candidates for merging
-  // (relink meal_items to one, delete the other).
+  // diacritics, drop qualifier words like "bar/piece/raw", strip trailing
+  // plural 's') and group ingredients that collide. "Café" and "cafe"
+  // normalize to the same key, as do "Snickers Bar" and "Snickers" →
+  // candidates for merging (relink meal_items to one, delete the other).
   const allIngredients = db
     .prepare(`SELECT id, name FROM ingredients ORDER BY name`)
     .all() as { id: number; name: string }[];
   const byNorm = new Map<string, { id: number; name: string }[]>();
   for (const ing of allIngredients) {
-    const key = normalizeIngredientName(ing.name);
+    const key = normalizeForMatch(ing.name);
     if (!key) continue;
     const arr = byNorm.get(key) ?? [];
     arr.push(ing);
@@ -846,7 +822,7 @@ export function scanDataQuality(): DuplicateFinding[] {
       rows: [],
       duplicates: group.map((g) => ({ ingredient_id: g.id, ingredient_name: g.name })),
       hint:
-        `${group.length} ingredients normalize to "${normKey}" (lowercase, accents stripped): ` +
+        `${group.length} ingredients normalize to "${normKey}" (lowercase, accents + qualifier words like "bar/piece/raw" stripped, trailing plural 's' stripped): ` +
         group.map((g) => `${g.name} (#${g.id})`).join(", ") +
         `. These are likely the same ingredient with minor naming differences. Call merge_ingredients(source_id=<the one to remove>, target_id=<the one to keep>) to relink all meal_items + nutrient rows to the target and delete the source. Pick the target with the more complete nutrition data or the better-known name.`,
     });
@@ -893,7 +869,7 @@ export function scanDataQuality(): DuplicateFinding[] {
       const b = allIngredients[j];
       // Skip if both are in the same exact-match group.
       if (exactMatchIds.has(a.id) && exactMatchIds.has(b.id)) {
-        if (normalizeIngredientName(a.name) === normalizeIngredientName(b.name)) continue;
+        if (normalizeForMatch(a.name) === normalizeForMatch(b.name)) continue;
       }
       const score = ingredientSimilarity(a.name, b.name);
       if (score >= SIMILAR_THRESHOLD && score < 1) {

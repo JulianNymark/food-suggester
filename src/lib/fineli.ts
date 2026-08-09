@@ -1,7 +1,7 @@
 import { getDb } from "@/lib/db";
 import { mapFineliNutrient, convertEnergy, slugify, fallbackNutrientMeta } from "@/lib/nutrients";
 import type { NutrientMeta } from "@/lib/nutrients";
-import { normalizeForMatch } from "@/lib/ingredients";
+import { normalizeForMatch, fuzzyNameScore } from "@/lib/ingredients";
 import { extractNutrientMeta } from "@/lib/extract";
 import { seedNutrients } from "@/lib/db";
 
@@ -35,9 +35,12 @@ function normalizeUnit(fineliUnit: string): string {
 }
 
 // Search Fineli's local food table by name (English primary, Finnish fallback).
-// Uses the same normalizeForMatch approach as findIngredientByNormalizedName
-// so "banana" matches "Banana" and "bananas" matches "Banana". Returns up to
-// `limit` matches, sorted by best fuzzy match. No HTTP call — pure local SQL.
+// Uses fuzzyNameScore (fuzzball: max of ratio/partial_ratio/token_set_ratio
+// on normalizeForMatch output, qualifier-stripped) so "banana" matches "Banana",
+// "bananas" matches "Banana", "cottage cheese" matches "Cottage Cheese, Low Fat"
+// via token_set_ratio, and "cheese" matches anything containing "cheese" via
+// partial_ratio. Returns up to `limit` matches with score 0-1 (higher = better),
+// best-first. No HTTP call — pure local scoring over the ~4,000-row table.
 export function searchFineliFoods(query: string, limit = 5): FineliFoodMatch[] {
   const db = getDb();
   const target = normalizeForMatch(query);
@@ -51,16 +54,10 @@ export function searchFineliFoods(query: string, limit = 5): FineliFoodMatch[] {
     .all() as { id: number; name_en: string; name_fi: string | null }[];
   const scored: FineliFoodMatch[] = [];
   for (const row of rows) {
-    const enNorm = normalizeForMatch(row.name_en ?? "");
-    const fiNorm = row.name_fi ? normalizeForMatch(row.name_fi) : "";
-    let score = 0;
-    if (enNorm === target) score = 100;
-    else if (enNorm.startsWith(target)) score = 90;
-    else if (enNorm.includes(target)) score = 80;
-    else if (fiNorm === target) score = 75;
-    else if (fiNorm.startsWith(target)) score = 65;
-    else if (fiNorm.includes(target)) score = 55;
-    if (score > 0) {
+    const enScore = fuzzyNameScore(query, row.name_en ?? "");
+    const fiScore = row.name_fi ? fuzzyNameScore(query, row.name_fi) : 0;
+    const score = Math.max(enScore, fiScore);
+    if (score >= 0.5) {
       scored.push({
         id: row.id,
         name_en: row.name_en,
