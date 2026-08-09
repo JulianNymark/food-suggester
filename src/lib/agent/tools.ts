@@ -268,12 +268,13 @@ const delete_meal = asTool(
 
 const lookup_ingredient = asTool(
   "lookup_ingredient",
-  "Fetch + store an ingredient by name from USDA (primary). Use for any ingredient not yet in the DB, or to refresh stale data. Returns the ingredient with its nutrients. Pass fdc_id to store a SPECIFIC USDA food you chose via search_usda_foods. CRITICAL: `name` is the ingredient name the meal breakdown will use (e.g. 'gummy bears'), NOT the search query — add_meal matches ingredients by this exact name, so if you store under 'gummy bears candy' but the breakdown says 'gummy bears', the meal will pull the wrong (or stale) row. If a wrong same-named ingredient already exists, passing its name + the correct fdc_id refreshes it in place (overwrites the bad data).",
+  "Fetch + store an ingredient by name. Tries the DB first (exact name match, then fuzzy normalized match preferring ingredients the user has eaten before), then USDA, then web search. If you can't find the exact product from a credible source, the top USDA hit or a generic equivalent is used — STATE the assumed item in your reply so the user can correct it. Pass fdc_id to store a SPECIFIC USDA food you chose via search_usda_foods. Pass verification_notes when switching fdc_id to record why (the ingredient is auto-marked 'corrected'). `name` should match what the meal breakdown will produce (e.g. 'gummy bears') — the lookup tries exact then fuzzy, so make the name exact to be safe.",
   {
     type: "object",
     properties: {
       name: { type: "string", description: "The ingredient name to store/look-up under — the name the meal breakdown will produce (e.g. 'gummy bears'), not the search query." },
       fdc_id: { type: "integer", description: "Optional USDA fdcId to store a specific food (from search_usda_foods). Omit to auto-pick the top USDA search hit." },
+      verification_notes: { type: "string", description: "Optional: why you chose this fdc_id / what you corrected. Stored as verification notes. Only used when fdc_id is passed." },
     },
     required: ["name"],
     additionalProperties: false,
@@ -283,8 +284,9 @@ const lookup_ingredient = asTool(
     if (!name) return errShape("bad_request", "name required");
     try {
       const fdcId = num(args.fdc_id);
+      const vNotes = str(args.verification_notes) || undefined;
       const ingredient = fdcId
-        ? await storeIngredientByFdcId(name, fdcId, ctx.userId)
+        ? await storeIngredientByFdcId(name, fdcId, ctx.userId, vNotes)
         : await lookupIngredient(name, ctx.userId);
       const dataQuality = scanIngredient(ingredient.id);
       return dataQuality.length > 0
@@ -388,14 +390,15 @@ const get_ingredient = asTool(
 
 const set_ingredient_nutrient = asTool(
   "set_ingredient_nutrient",
-  "Set or override a SINGLE nutrient value for an ingredient, from YOUR judgment — not from USDA. Use when USDA lacks a field you can derive: the canonical case is `added_sugars` on a raw commodity sugar (white sugar, corn syrup, honey, maple syrup, agave nectar). USDA only reports total `sugars` for these — `added_sugars` is a packaged-food concept, so a raw sugar ingredient ends up with no added_sugars row even though it's literally 100% added sugar. After looking up such an ingredient, if it has `sugars` but no `added_sugars`, set added_sugars = its sugars value (refined sugar IS added sugar). Do NOT do this for whole fruit or dairy — their sugars are intrinsic, not added. The value is tagged source='agent' so its non-USDA origin is auditable. OVERWRITING an existing value on an ingredient used by other users requires admin — adding a new nutrient to a shared ingredient is fine (it's an improvement).",
+  "Set or override a SINGLE nutrient value for an ingredient, from YOUR judgment — not from USDA. Use when USDA lacks a field you can derive (e.g. water on a beverage, caffeine on an energy drink). The value is tagged source='agent' so its non-USDA origin is auditable. Auto-marks the ingredient as 'corrected' — pass verification_notes to record what you changed. Note: added_sugars on sugars/sweets/syrups is now auto-injected at lookup time — you don't need to do it manually. OVERWRITING an existing value on an ingredient used by other users requires admin — adding a new nutrient to a shared ingredient is fine (it's an improvement).",
   {
     type: "object",
     properties: {
       ingredient_id: { type: "integer", description: "The ingredient to set the value on." },
-      nutrient_slug: { type: "string", description: "Nutrient slug, e.g. 'added_sugars'." },
+      nutrient_slug: { type: "string", description: "Nutrient slug, e.g. 'water', 'caffeine'." },
       amount_per_100g: { type: "number", description: "Amount per 100g of the ingredient." },
       unit: { type: "string", description: "Unit, e.g. 'g', 'mg'. Must match the nutrient's unit." },
+      verification_notes: { type: "string", description: "Optional: what you changed and why. Stored as verification notes." },
     },
     required: ["ingredient_id", "nutrient_slug", "amount_per_100g", "unit"],
     additionalProperties: false,
@@ -415,7 +418,8 @@ const set_ingredient_nutrient = asTool(
         .prepare(`SELECT 1 FROM ingredient_nutrients WHERE ingredient_id = ? AND nutrient_slug = ?`)
         .get(id, slug);
       if (existing) guardSharedMutation(id, ctx.userId, ctx.isAdmin);
-      const result = setIngredientNutrient(id, slug, amount, unit);
+      const vNotes = str(args.verification_notes) || undefined;
+      const result = setIngredientNutrient(id, slug, amount, unit, vNotes);
       const dataQuality = scanIngredient(id);
       return dataQuality.length > 0
         ? { ...result, data_quality: dataQuality }
@@ -456,7 +460,7 @@ const refresh_ingredient = asTool(
 
 const review_ingredient = asTool(
   "review_ingredient",
-  "Sanity-check + re-research an ingredient's stored nutrition. Runs in parallel: (1) re-searches USDA with the stored name across ALL data types (including Branded — the original auto-match only queried Foundation/SR Legacy/Survey, so branded products were often missed), (2) optionally re-searches USDA with a category-biased variant query, (3) web-searchs for the product's nutrition facts, (4) fetches the top promising web page. Returns the current stored ingredient, the USDA candidates found (with nutrient snapshots), and the web findings — but does NOT mutate anything. Use this when the user says an entry 'looks wrong', 'has no X', 'is missing Y', 'update it', 'fix it', or when your own judgement after lookup_ingredient tells you the data is suspicious (a beverage with no water, a salty food with no sodium, a candy with no sugars). After reviewing, JUDGE the findings yourself and apply fixes via lookup_ingredient (with a better fdc_id to switch the USDA source) and/or set_ingredient_nutrients (to fill missing/wrong values from your own research), then call mark_ingredient_verified so you don't repeat this labor next time.",
+  "Sanity-check + re-research an ingredient's stored nutrition. Runs in parallel: (1) re-searches USDA with the stored name across ALL data types (incl. Branded), (2) optionally re-searches USDA with a category-biased variant query, (3) web-searches for the product's nutrition facts, (4) fetches the top promising web page. Returns the stored ingredient, USDA candidates (with nutrient snapshots), and web findings — does NOT mutate. Use when the user says an entry 'looks wrong' / 'has no X' / 'fix it', or your own sanity-check flags it (beverage with no water, candy with no sugars). After reviewing, JUDGE the findings and apply fixes via lookup_ingredient (with a better fdc_id) and/or set_ingredient_nutrients (to fill missing values) — those tools auto-mark the ingredient 'corrected', so no separate mark step is needed. If you found nothing to change, call mark_ingredient_verified with status='verified'.",
   {
     type: "object",
     properties: {
@@ -480,7 +484,7 @@ const review_ingredient = asTool(
 
 const set_ingredient_nutrients = asTool(
   "set_ingredient_nutrients",
-  "Batch version of set_ingredient_nutrient — set/override SEVERAL nutrient values for an ingredient in one call, from YOUR judgment (not USDA). Use after review_ingredient to fill multiple missing/wrong fields at once (e.g. add water + caffeine + correct added_sugars on a beverage). Each value is tagged source='agent' so its non-USDA origin is auditable. Same rules as set_ingredient_nutrient: only set values you can justify from the review's web/USDA findings or from first principles (a beverage is mostly water; a raw sugar's added_sugars = its sugars). OVERWRITING existing values on an ingredient used by other users requires admin — adding new nutrients to a shared ingredient is fine.",
+  "Batch version of set_ingredient_nutrient — set/override SEVERAL nutrient values for an ingredient in one call, from YOUR judgment (not USDA). Use after review_ingredient to fill multiple missing/wrong fields at once (e.g. add water + caffeine on a beverage). Each value is tagged source='agent'. Auto-marks the ingredient as 'corrected' — pass verification_notes to record what you changed. Same rules as set_ingredient_nutrient: only set values you can justify from the review's web/USDA findings or from first principles (a beverage is mostly water). OVERWRITING existing values on an ingredient used by other users requires admin — adding new nutrients to a shared ingredient is fine.",
   {
     type: "object",
     properties: {
@@ -491,7 +495,7 @@ const set_ingredient_nutrients = asTool(
         items: {
           type: "object",
           properties: {
-            nutrient_slug: { type: "string", description: "Nutrient slug, e.g. 'water', 'caffeine', 'added_sugars'." },
+            nutrient_slug: { type: "string", description: "Nutrient slug, e.g. 'water', 'caffeine'." },
             amount_per_100g: { type: "number", description: "Amount per 100g of the ingredient." },
             unit: { type: "string", description: "Unit, e.g. 'g', 'mg'. Must match the nutrient's unit." },
           },
@@ -499,6 +503,7 @@ const set_ingredient_nutrients = asTool(
           additionalProperties: false,
         },
       },
+      verification_notes: { type: "string", description: "Optional: what you changed and why. Stored as verification notes." },
     },
     required: ["ingredient_id", "nutrients"],
     additionalProperties: false,
@@ -522,7 +527,8 @@ const set_ingredient_nutrients = asTool(
       if (cleaned.some((c) => getDb().prepare(`SELECT 1 FROM ingredient_nutrients WHERE ingredient_id = ? AND nutrient_slug = ?`).get(id, c.nutrient_slug))) {
         guardSharedMutation(id, ctx.userId, ctx.isAdmin);
       }
-      const result = setIngredientNutrientsBatch(id, cleaned);
+      const vNotes = str(args.verification_notes) || undefined;
+      const result = setIngredientNutrientsBatch(id, cleaned, vNotes);
       const dataQuality = scanIngredient(id);
       return dataQuality.length > 0
         ? { ...result, data_quality: dataQuality }
@@ -536,7 +542,7 @@ const set_ingredient_nutrients = asTool(
 
 const mark_ingredient_verified = asTool(
   "mark_ingredient_verified",
-  "Mark an ingredient's stored data as agent-reviewed so you don't re-research it speculatively next time. Use 'verified' when you sanity-checked the data and found it correct/complete enough. Use 'corrected' when you found issues and fixed them (via lookup_ingredient with a better fdc_id, set_ingredient_nutrients, etc.) — the stored data is now your best version, not raw upstream output. Call this at the end of a review_ingredient + fix flow, once you're satisfied. Optional notes record what you changed/confirmed.",
+  "Mark an ingredient as 'verified' (you sanity-checked the data and found it correct as-is — no changes needed). NOTE: 'corrected' is now AUTO-APPLIED when you use set_ingredient_nutrient(s) or lookup_ingredient with fdc_id — you do NOT need to call this tool after fixes. Call this ONLY when you reviewed data and confirmed it's good without changing anything, or to add/update notes on an existing verification.",
   {
     type: "object",
     properties: {
@@ -564,7 +570,7 @@ const mark_ingredient_verified = asTool(
 
 const list_nutrients = asTool(
   "list_nutrients",
-  "List all known nutrients and which have RDI values populated. If the list is empty (fresh install), proactively call lookup_nutrient_rdi for common nutrients (protein, fat, carbohydrate, fiber, iron, calcium, vitamin C, vitamin D, vitamin B12, folate, potassium, magnesium, zinc, sodium) to bootstrap the RDI table. If a nutrient has rdi_value=null, call lookup_nutrient_rdi to fill it in.",
+  "List all known nutrients and which have RDI values populated. If the list is empty (fresh install), call bootstrap_nutrient_rdis to fetch a comprehensive RDI table in one shot (do NOT call lookup_nutrient_rdi 13 times). If a specific nutrient has rdi_value=null, call lookup_nutrient_rdi for that one.",
   { type: "object", properties: {}, additionalProperties: false },
   async () => {
     const db = getDb();

@@ -98,6 +98,63 @@ export function getIngredientById(id: number): StoredIngredient | null {
   return row ? rowToIngredient(row) : null;
 }
 
+// Normalize an ingredient name for fuzzy matching: lowercase, strip
+// diacritics, strip punctuation, strip common qualifier words (bar, piece,
+// raw, fresh, cooked, dried, the, a, an), strip trailing plural 's', collapse
+// whitespace. Used by findIngredientByNormalizedName as a fallback when the
+// exact (case-insensitive) match misses — catches "Oatmeal" vs "oats", "Café"
+// vs "cafe", "Snickers Bar" vs "snickers", "bananas" vs "banana". Conservative:
+// no edit distance / Levenshtein (too many false positives like "chicken breast"
+// vs "chicken broth"). The agent handles semantic similarity via search_ingredients.
+export function normalizeForMatch(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\b(bar|piece|pieces|raw|fresh|cooked|dried|the|a|an)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/s$/, "");
+}
+
+// Find a stored ingredient whose normalized name matches the input's normalized
+// form. If multiple matches, prefers ingredients the user has actually used in
+// their own meals (people tend to buy/eat the same things repeatedly), then
+// falls back to most recently created. Called as a fallback in lookupIngredient
+// when the exact case-insensitive match misses — so "oatmeal" reuses stored
+// "oats" instead of creating a duplicate. NOT used in the internal store/refresh
+// paths (those need exact identity to avoid refreshing the wrong row).
+export function findIngredientByNormalizedName(name: string, userId?: number | null): StoredIngredient | null {
+  const target = normalizeForMatch(name);
+  if (!target) return null;
+  const db = getDb();
+  const rows = db
+    .prepare(`SELECT ${INGREDIENT_COLS} FROM ingredients ORDER BY id DESC`)
+    .all() as StoredIngredient[];
+  const matches = rows.filter((row) => normalizeForMatch(row.name) === target);
+  if (matches.length === 0) return null;
+  // If multiple matches, prefer ingredients the user has actually used in
+  // their meals — if "oats" and "oatmeal" are both stored and the user has
+  // only eaten "oats", a vague "oatmeal" from the breakdown probably means
+  // the same thing.
+  if (userId != null && matches.length > 1) {
+    const userIngredientIds = new Set(
+      (db
+        .prepare(
+          `SELECT DISTINCT mi.ingredient_id FROM meal_items mi
+           JOIN meals m ON m.id = mi.meal_id
+           WHERE m.user_id = ?`,
+        )
+        .all(userId) as { ingredient_id: number }[]
+      ).map((r) => r.ingredient_id),
+    );
+    const userMatch = matches.find((r) => userIngredientIds.has(r.id));
+    if (userMatch) return rowToIngredient(userMatch);
+  }
+  return rowToIngredient(matches[0]);
+}
+
 export function getIngredientByName(name: string): StoredIngredient | null {
   const db = getDb();
   // Case-insensitive match — the breakdown LLM may produce "Snickers" or
@@ -130,6 +187,12 @@ export async function lookupIngredient(
   const existing = getIngredientByName(name);
   if (existing) return existing;
 
+  // Fuzzy fallback: if no exact match, try normalized name matching before
+  // hitting USDA. Prefers ingredients the user has eaten before. Catches
+  // "oatmeal" vs stored "oats", "Café" vs "cafe", "bananas" vs "banana".
+  const fuzzy = findIngredientByNormalizedName(name, userId);
+  if (fuzzy) return fuzzy;
+
   const match = await searchBestMatch(name);
   if (match) return storeFromUsda(name, match, userId);
 
@@ -142,11 +205,15 @@ export async function lookupIngredient(
 // record (which carries more nutrients than the search response) and runs
 // the same insert path as a normal lookup. If a row with this name already
 // exists, its nutrition is refreshed in place (same as
-// refreshIngredientNutrition) so a wrong earlier match can be corrected.
+// refreshIngredientNutrition) so a wrong earlier match can be corrected —
+// and the ingredient is auto-marked "corrected". On a fresh insert, it
+// stays "auto" (no agent review yet). Pass verificationNotes to record why
+// the fdc_id was switched.
 export async function storeIngredientByFdcId(
   name: string,
   fdcId: number,
   userId?: number | null,
+  verificationNotes?: string,
 ): Promise<StoredIngredient> {
   const detail = await getFood(fdcId);
   const db = getDb();
@@ -170,6 +237,9 @@ export async function storeIngredientByFdcId(
       (e) => e.value,
       userId,
     );
+    ensureAddedSugars(existing.id, name);
+    // Auto-mark as corrected — fdc_id switch is a correction.
+    markIngredientVerified(existing.id, "corrected", verificationNotes ?? `switched fdc_id to ${fdcId}`);
     return getIngredientById(existing.id)!;
   }
   db.prepare(
@@ -195,6 +265,7 @@ export async function storeIngredientByFdcId(
     (e) => e.value,
     userId,
   );
+  ensureAddedSugars(ingredientId, name);
   return getIngredientById(ingredientId)!;
 }
 
@@ -216,6 +287,7 @@ async function storeFromUsda(
   const ingredientId = row.id;
 
   await insertUsdaNutrients(ingredientId, match.foodNutrients, (n) => n.value, userId);
+  ensureAddedSugars(ingredientId, name);
 
   return getIngredientById(ingredientId)!;
 }
@@ -309,6 +381,54 @@ async function insertUsdaNutrients(
   if (allMetas.length > 0) seedNutrients(db);
 }
 
+// Whether an ingredient name refers to a product whose sugars are essentially
+// all ADDED (refined sugars, syrups, candies, sweets, sweetened packaged foods).
+// USDA often reports only total "sugars" for these with no "added_sugars" row,
+// even though the sugar is 100% added. Excludes whole fruit / dairy / milk /
+// yogurt — their sugars are intrinsic (naturally occurring), not added.
+function isAddedSugarCandidate(name: string): boolean {
+  const n = name.toLowerCase();
+  // Exclude intrinsic-sugar foods first.
+  if (/\b(fruit|banana|apple|orange|grape|mango|berry|berries|melon|pear|peach|plum|cherry|kiwi|papaya|fig|date|raisin|prune|apricot|pineapple|fruit juice|milk|dairy|yogurt|yoghurt|kefir|cream|cheese|whey|lactose)\b/.test(n))
+    return false;
+  return /\b(sugar|sugars|syrup|hone(?:y|y)|molasses|agave|nectar|maple|treacle|caramel|fudge|toffee|nougat|marshmallow|candy|candie|gummy|gummi|chocolate|coc(?:oa|coa)|cookie|biscuit|cake|brownie|donut|doughnut|pastry|pie|tart|sweet|jam|jelly|marmalade|spread|frosting|icing|cereal|granola|bar|snack|dessert|pudding|custard|flan|sorbet|ice cream|gelato|sherbet|cider|soda|cola|lemonade|cordial|drink|beverage|juice drink|energy drink|sports drink)\b/.test(n);
+}
+
+// After storing an ingredient's nutrients, check: if it has a "sugars" row but
+// no "added_sugars" row AND the ingredient name is an added-sugar candidate,
+// auto-insert added_sugars = sugars value. This replaces a prompt rule the
+// agent had to remember — the agent can't "forget" this fix now. Tagged
+// source='agent' so its non-USDA origin is auditable.
+export function ensureAddedSugars(ingredientId: number, name: string): void {
+  if (!isAddedSugarCandidate(name)) return;
+  const db = getDb();
+  const sugars = db
+    .prepare(
+      `SELECT amount_per_100g, unit FROM ingredient_nutrients
+       WHERE ingredient_id = ? AND nutrient_slug = 'sugars'`,
+    )
+    .get(ingredientId) as { amount_per_100g: number; unit: string } | undefined;
+  if (!sugars || !sugars.amount_per_100g || sugars.amount_per_100g <= 0) return;
+  const hasAdded = db
+    .prepare(
+      `SELECT 1 FROM ingredient_nutrients
+       WHERE ingredient_id = ? AND nutrient_slug = 'added_sugars'`,
+    )
+    .get(ingredientId);
+  if (hasAdded) return; // already has added_sugars from USDA or a prior agent fix
+  // Ensure the nutrients metadata row exists.
+  db.prepare(
+    `INSERT OR IGNORE INTO nutrients (slug, name, unit, category, description)
+     VALUES ('added_sugars', 'Added sugars', 'g', 'macro',
+     'Sugars added during processing/prep — excludes natural sugars in fruit, dairy, etc. This is a ceiling: lower is better.')`,
+  ).run();
+  db.prepare(
+    `INSERT OR REPLACE INTO ingredient_nutrients
+     (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
+     VALUES (?, 'added_sugars', ?, ?, 'agent')`,
+  ).run(ingredientId, sugars.amount_per_100g, sugars.unit);
+}
+
 async function storeFromWeb(name: string, userId?: number | null): Promise<StoredIngredient> {
   const results = await webSearch(`${name} nutrition per 100g protein fat carbohydrate energy`, {
     limit: 6,
@@ -364,6 +484,7 @@ async function storeFromWeb(name: string, userId?: number | null): Promise<Store
     ).run(ingredientId, slug, n.amount_per_100g, n.unit);
   }
 
+  ensureAddedSugars(ingredientId, name);
   return getIngredientById(ingredientId)!;
 }
 
@@ -401,24 +522,24 @@ export async function refreshIngredientNutrition(ingredientId: number, userId?: 
     (e) => e.value,
     userId,
   );
+  ensureAddedSugars(ingredientId, row.name);
   return getIngredientById(ingredientId)!;
 }
 
 // Set/override a single nutrient value for an ingredient, from the agent's
 // own judgment — NOT from USDA. Used when USDA lacks a field the agent can
-// derive: the canonical case is `added_sugars` on a raw commodity sugar
-// (white sugar, corn syrup, honey, maple syrup). USDA only reports total
-// `sugars` (#2000) for these — `added_sugars` (#1235) is a packaged-food
-// concept, so a raw sugar ingredient ends up with no added_sugars row even
-// though it's literally 100% added sugar. The agent recognizes this and
-// records the derived value here. `source` is tagged so the value's
-// non-USDA origin is auditable.
+// derive (e.g. water on a beverage, caffeine on an energy drink). The value
+// is tagged source='agent' so its non-USDA origin is auditable.
+// Automatically marks the ingredient as "corrected" (agent-reviewed + fixed)
+// so the agent doesn't need to call mark_ingredient_verified afterwards —
+// pass verificationNotes to record what was changed.
 export function setIngredientNutrient(
   ingredientId: number,
   nutrientSlug: string,
   amountPer100g: number,
   unit: string,
-): { ok: boolean; ingredient_id: number; nutrient_slug: string } {
+  verificationNotes?: string,
+): { ok: boolean; ingredient_id: number; nutrient_slug: string; verification_status: VerificationStatus } {
   const db = getDb();
   const ing = db
     .prepare(`SELECT id FROM ingredients WHERE id = ?`)
@@ -437,7 +558,9 @@ export function setIngredientNutrient(
      (ingredient_id, nutrient_slug, amount_per_100g, unit, source)
      VALUES (?, ?, ?, ?, 'agent')`,
   ).run(ingredientId, nutrientSlug, amountPer100g, unit);
-  return { ok: true, ingredient_id: ingredientId, nutrient_slug: nutrientSlug };
+  // Auto-mark as corrected — tandem merge so the agent can't forget.
+  markIngredientVerified(ingredientId, "corrected", verificationNotes ?? `set ${nutrientSlug}=${amountPer100g}${unit}/100g`);
+  return { ok: true, ingredient_id: ingredientId, nutrient_slug: nutrientSlug, verification_status: "corrected" };
 }
 
 // Mark an ingredient's stored data as agent-reviewed. `status`:
@@ -471,8 +594,10 @@ export function markIngredientVerified(
 // Batch version of setIngredientNutrient — set/override several nutrient
 // values for an ingredient in one call, from the agent's own judgment (not
 // USDA). Used during a correction pass (e.g. after review_ingredient) to
-// fill multiple missing fields (water, caffeine, added_sugars...) at once.
-// Each value is tagged source='agent' so its non-USDA origin is auditable.
+// fill multiple missing fields (water, caffeine, etc.) at once. Each value
+// is tagged source='agent' so its non-USDA origin is auditable.
+// Automatically marks the ingredient as "corrected" — pass verificationNotes
+// to record what was changed.
 export type AgentNutrientSet = {
   nutrient_slug: string;
   amount_per_100g: number;
@@ -482,7 +607,8 @@ export type AgentNutrientSet = {
 export function setIngredientNutrientsBatch(
   ingredientId: number,
   nutrients: AgentNutrientSet[],
-): { ok: boolean; ingredient_id: number; updated: number } {
+  verificationNotes?: string,
+): { ok: boolean; ingredient_id: number; updated: number; verification_status: VerificationStatus } {
   const db = getDb();
   const ing = db
     .prepare(`SELECT id FROM ingredients WHERE id = ?`)
@@ -508,7 +634,10 @@ export function setIngredientNutrientsBatch(
     }
   });
   tx();
-  return { ok: true, ingredient_id: ingredientId, updated };
+  // Auto-mark as corrected — tandem merge so the agent can't forget.
+  const slugs = nutrients.map((n) => n.nutrient_slug).join(", ");
+  markIngredientVerified(ingredientId, "corrected", verificationNotes ?? `set ${slugs} via batch`);
+  return { ok: true, ingredient_id: ingredientId, updated, verification_status: "corrected" };
 }
 
 // The sanity-check research pass. Given an ingredient id, runs in parallel:
