@@ -8,7 +8,6 @@ import { todayInTimezone } from "@/lib/time";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
 import { RelativeTime } from "@/components/RelativeTime";
 import { Chat } from "./Chat";
-import { UndoLastMeal } from "./UndoLastMeal";
 
 export const dynamic = "force-dynamic";
 
@@ -40,8 +39,6 @@ export default async function Home() {
       .all(me.id, today) as { id: number; description: string; eaten_at: string }[]
   );
 
-  const lastMeal = todayMeals[0];
-
   return (
     <div>
       <section className="card">
@@ -52,12 +49,6 @@ export default async function Home() {
         <h2>Today&apos;s nutrition</h2>
         <p className="muted">
           {summary.meal_count} meal{summary.meal_count === 1 ? "" : "s"} logged
-          {lastMeal && (
-            <>
-              {" · "}
-              <UndoLastMeal mealId={lastMeal.id} description={lastMeal.description} />
-            </>
-          )}
         </p>
         <NutritionBreakdown
           nutrients={summary.nutrients}

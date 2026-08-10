@@ -218,6 +218,15 @@ export function Chat() {
     };
   }, [fetchTurns]);
 
+  // Jump to the bottom once the initial hydration render lands, so a
+  // page load / navigation to the frontpage shows the latest exchange
+  // instead of sitting at the top of the log.
+  useEffect(() => {
+    if (loading) return;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [loading]);
+
   // Poll while a reply is in flight. Re-fetching the small recent-turns
   // window (rather than diffing a "since" cursor) keeps this simple and
   // correct — the pending turn's growing transcript and eventual
