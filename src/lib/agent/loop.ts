@@ -1,7 +1,6 @@
 import type OpenAI from "openai";
 import { getLlm } from "@/lib/llm";
-import { MODEL } from "@/lib/model";
-import { resolveProviderTags } from "@/lib/providers";
+import { resolveRouting } from "@/lib/providers";
 import { nutritionGaps } from "@/lib/meals";
 import { getDb } from "@/lib/db";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
@@ -350,12 +349,6 @@ export async function runAgentLoop(opts: {
     turn_id: opts.turnId ?? null,
   });
 
-  // Resolve the user's selected OpenRouter providers once per turn — the loop
-  // makes many completion calls and they should all route consistently.
-  const prefs = getPreferences(opts.userId);
-  const providerOrder = await resolveProviderTags(prefs.provider_tags);
-  log.debug("agent.loop.providers", { providers: providerOrder ?? "auto" });
-
   const system = await buildSystemPrompt(opts.userId, opts.locale);
   const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
     { role: "system", content: system },
@@ -364,6 +357,17 @@ export async function runAgentLoop(opts: {
   ];
 
   const transcript: TranscriptEntry[] = [];
+
+  // Resolve routing once per loop: if the user has a pinned model, re-validate
+  // its price (one fetch to OpenRouter). If stale (price spiked / model gone),
+  // fall back to default. Trust the result for the entire loop — prices won't
+  // move in the ~30-60s a loop takes.
+  const prefs = getPreferences(opts.userId);
+  const routing = await resolveRouting(prefs.pinned_model, prefs.pinned_endpoint);
+  log.debug("agent.loop.routing", {
+    model: routing.model,
+    pinned: routing.pinned,
+  });
 
   for (let i = 1; i <= MAX_ITERATIONS; i++) {
     log.debug("agent.loop.iteration", { iter: i, msgs: messages.length });
@@ -376,16 +380,15 @@ export async function runAgentLoop(opts: {
     }
 
     const res = await llm.chat.completions.create({
-      model: MODEL,
+      model: routing.model,
       messages,
       tools,
       tool_choice: "auto",
       temperature: 0.3,
       max_tokens: MAX_COMPLETION_TOKENS,
-      // OpenRouter-specific: pin to the user's selected providers.
-      ...(providerOrder
-        ? { provider: { order: providerOrder, allow_fallbacks: false } }
-        : {}),
+      // OpenRouter-specific: pinned model (re-validated above) or default
+      // cost-optimized routing.
+      provider: routing.provider,
     } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming);
 
     const usage = res.usage as
@@ -394,7 +397,7 @@ export async function runAgentLoop(opts: {
       recordLlmUsage({
         userId: opts.userId,
         tag: "agent_loop",
-        model: MODEL,
+        model: routing.model,
         promptTokens: usage.prompt_tokens ?? 0,
         completionTokens: usage.completion_tokens ?? 0,
         totalTokens: usage.total_tokens ?? 0,

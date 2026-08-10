@@ -1,73 +1,119 @@
-import { log } from "@/lib/log";
+// OpenRouter provider routing for the agent.
+//
+// DEFAULT (no user pin):
+//   Route to the cheapest fp8-quantized ZDR provider that meets our
+//   throughput (≥30 tps p90) and latency (≤3s p90) floors. OpenRouter
+//   tracks these metrics over a 5-minute rolling window, so it's live
+//   data — not a snapshot. `preferred_*` deprioritize (not exclude)
+//   providers that miss the thresholds, so requests still complete.
+//
+// USER PIN:
+//   The user can paste any OpenRouter model slug (e.g. "openai/gpt-5-mini")
+//   from the OpenRouter model page. We validate it at save time and
+//   re-validate at call time (once per agent loop / one-off call). If the
+//   price has spiked above our ceilings or the model was removed, we
+//   silently fall back to the default routing. The pin stays in the DB —
+//   next loop re-checks, and if the price is back down, it picks up the
+//   pinned model again automatically.
+//
+//   The user can also pin a specific provider endpoint (e.g. "crusoe/fp8")
+//   within the model. If set, we use provider.order to pin to it. If not
+//   set, we use sort:"price" so OpenRouter picks the cheapest at call time.
+
 import { MODEL } from "@/lib/model";
+import { log } from "@/lib/log";
 
-// OpenRouter provider selection for GLM-5.2. We fetch the live endpoint list
-// for the model, pre-filter to fp8 quantization + a price ceiling, and merge
-// in each provider's data-retention/training policy + country (from the
-// all-providers catalog). The result powers the "Model provider" table on the
-// Preferences page, where the user picks which providers they're comfortable
-// routing their meal/health data through.
+export const MODEL_PAGE_URL = `https://openrouter.ai/${MODEL}`;
 
-const ENDPOINTS_URL = `https://openrouter.ai/api/v1/models/${MODEL}/endpoints`;
 const ALL_PROVIDERS_URL = "https://openrouter.ai/api/frontend/v1/all-providers";
 
-// Hard ceiling: skip any endpoint whose output price exceeds this per million
-// tokens. Saves cost without the user having to think about it (they don't pay
-// directly, but the host's OpenRouter credit still drains).
-const MAX_OUTPUT_PRICE_PER_M = 4.4;
+// Throughput floor (tokens/sec) and latency ceiling (seconds), measured at p90
+// over OpenRouter's 5-minute rolling window. Used in default (no-pin) routing.
+const MIN_THROUGHPUT_P90 = 30;
+const MAX_LATENCY_P90 = 3;
 
-// Cache the (slow, remote) endpoint+provider fetches for a few minutes so the
-// Preferences page and every chat completion don't each trigger two HTTP calls.
-const CACHE_TTL_MS = 5 * 60 * 1000;
+// Hard price ceilings for user-pinned models. If a pinned model's
+// per-million-token price exceeds these, the pin is bypassed (fallback).
+export const MAX_INPUT_PRICE_PER_M = 1.5;
+export const MAX_OUTPUT_PRICE_PER_M = 3.0;
 
-// Throughput (tok/s) + latency (s) snapshot, scraped by hand from the
-// OpenRouter website on 2026-08-07. The public /endpoints API leaves
-// `throughput_last_30m` null for every GLM-5.2 provider, so without this the
-// "Throughput" column would be blank and the sort would collapse to uptime.
-// Live API values take precedence when OpenRouter starts reporting them; this
-// is just a fallback so the table is useful today. Re-scrape periodically.
-const THROUGHPUT_SNAPSHOT_AS_OF = "2026-08-07";
-const THROUGHPUT_SNAPSHOT: Record<string, { throughput: number; latency: number }> = {
-  "baseten/fast": { throughput: 137, latency: 1.67 },
-  "alibaba/fast": { throughput: 81, latency: 1.17 },
-  "crusoe/fp8": { throughput: 77, latency: 0.8 },
-  "baseten/fp8": { throughput: 77, latency: 1.7 },
-  "akashml/fp8": { throughput: 62, latency: 1.15 },
-  "z-ai/fp8": { throughput: 53, latency: 3.43 },
-  "alibaba/fp8": { throughput: 50, latency: 0.99 },
-  "ambient/fp8": { throughput: 47, latency: 0.91 },
-  "atlas-cloud/fp8": { throughput: 44, latency: 1.26 },
-  "siliconflow/fp8": { throughput: 39, latency: 2.87 },
-  "baidu/fp8": { throughput: 37, latency: 0.76 },
-  "streamlake/fp8": { throughput: 30, latency: 2.2 },
-  "novita/fp8": { throughput: 28, latency: 2.88 },
-  "sail-research/fp8": { throughput: 26, latency: 1.87 },
-  "gmicloud/fp8": { throughput: 20, latency: 6.77 },
-  "venice/fp8": { throughput: 14, latency: 1.12 },
+// ---- Default routing prefs (no user pin) ----
+
+export type ProviderPrefs = {
+  quantizations: string[];
+  zdr: boolean;
+  data_collection: "deny";
+  sort: "price";
+  preferred_min_throughput: { p90: number };
+  preferred_max_latency: { p90: number };
 };
 
-export type ProviderInfo = {
+export function buildProviderPrefs(): ProviderPrefs {
+  return {
+    quantizations: ["fp8"],
+    zdr: true,
+    data_collection: "deny",
+    sort: "price",
+    preferred_min_throughput: { p90: MIN_THROUGHPUT_P90 },
+    preferred_max_latency: { p90: MAX_LATENCY_P90 },
+  };
+}
+
+// Pinned-model prefs: keep privacy prefs + cheapest sort, but drop
+// fp8/throughput/latency (those are glm-5.2-specific optimization).
+export type PinnedModelPrefs = {
+  zdr: boolean;
+  data_collection: "deny";
+  sort: "price";
+};
+
+// Pinned-endpoint prefs: pin to a specific provider endpoint via order.
+// Still keep privacy prefs. allow_fallbacks so if the endpoint is down,
+// OpenRouter tries others rather than failing the request.
+export type PinnedEndpointPrefs = {
+  order: string[];
+  allow_fallbacks: boolean;
+  zdr: boolean;
+  data_collection: "deny";
+};
+
+export function buildPinnedPrefs(): PinnedModelPrefs {
+  return { zdr: true, data_collection: "deny", sort: "price" };
+}
+
+export function buildPinnedEndpointPrefs(tag: string): PinnedEndpointPrefs {
+  return { order: [tag], allow_fallbacks: true, zdr: true, data_collection: "deny" };
+}
+
+// ---- Model / endpoint info (for display + validation) ----
+
+export type EndpointInfo = {
   tag: string;
-  name: string;
+  providerName: string;
   quantization: string;
-  outputPricePerM: number;
-  throughput: number | null;
-  throughputSnapshot: boolean;
-  latency: number | null;
-  uptime30d: number | null;
+  promptPricePerM: number;
+  completionPricePerM: number;
   zeroRetention: boolean;
   trainsOnPrompts: boolean;
-  countryIso: string | null;
   countryName: string | null;
-  termsUrl: string | null;
-  privacyUrl: string | null;
+  uptime30d: number | null;
 };
 
-type Endpoint = {
+export type PinnedModelInfo = {
+  slug: string;
+  name: string;
+  endpoints: EndpointInfo[];
+};
+
+export type ValidationResult =
+  | { ok: true; info: PinnedModelInfo }
+  | { ok: false; error: string; info?: PinnedModelInfo };
+
+type RawEndpoint = {
   tag: string;
   provider_name: string;
   quantization: string;
-  pricing: { completion: string };
+  pricing: { prompt: string; completion: string };
   throughput_last_30m: number | null;
   uptime_last_30m: number | null;
   status: number;
@@ -85,17 +131,6 @@ type ProviderCatalogEntry = {
     privacyPolicyURL?: string;
   };
 };
-
-let _cache: { at: number; providers: ProviderInfo[] } | null = null;
-
-// ISO 3166-1 alpha-2 → emoji flag. Returns null for unknown/empty codes.
-function flagEmoji(iso: string | null): string | null {
-  if (!iso || iso.length !== 2) return null;
-  const cc = iso.toUpperCase();
-  if (!/^[A-Z]{2}$/.test(cc)) return null;
-  const A = 0x1f1e6;
-  return String.fromCodePoint(A + (cc.charCodeAt(0) - 65), A + (cc.charCodeAt(1) - 65));
-}
 
 const COUNTRY_NAMES: Record<string, string> = {
   US: "United States",
@@ -118,115 +153,155 @@ const COUNTRY_NAMES: Record<string, string> = {
   IE: "Ireland",
 };
 
-export function countryName(iso: string | null): string | null {
-  if (!iso) return null;
-  return COUNTRY_NAMES[iso.toUpperCase()] ?? iso.toUpperCase();
-}
-
-export function flagFor(iso: string | null): string | null {
-  return flagEmoji(iso);
-}
-
 async function fetchJson(url: string): Promise<unknown> {
   const res = await fetch(url, { headers: { Accept: "application/json" } });
   if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
   return res.json();
 }
 
-// Fetch + filter the eligible provider list. Throws on network failure —
-// callers (API route, LLM wiring) decide how to degrade.
-export async function listEligibleProviders(): Promise<ProviderInfo[]> {
-  if (_cache && Date.now() - _cache.at < CACHE_TTL_MS) return _cache.providers;
+function endpointsUrl(slug: string): string {
+  return `https://openrouter.ai/api/v1/models/${slug}/endpoints`;
+}
 
+// Enrich a single raw endpoint with provider-catalog data (retention,
+// training, country). Returns the display-shaped object.
+function enrichEndpoint(
+  ep: RawEndpoint,
+  catalog: Map<string, ProviderCatalogEntry>,
+): EndpointInfo {
+  const cat = catalog.get(ep.provider_name);
+  const policy = cat?.dataPolicy;
+  const countryIso = cat?.headquarters ?? cat?.datacenters?.[0] ?? null;
+  const promptPricePerM = Number(ep.pricing?.prompt ?? 0) * 1_000_000;
+  const completionPricePerM = Number(ep.pricing?.completion ?? 0) * 1_000_000;
+  return {
+    tag: ep.tag,
+    providerName: ep.provider_name,
+    quantization: ep.quantization,
+    promptPricePerM: Number.isFinite(promptPricePerM) ? promptPricePerM : 0,
+    completionPricePerM: Number.isFinite(completionPricePerM) ? completionPricePerM : 0,
+    zeroRetention: policy?.retainsPrompts === false,
+    trainsOnPrompts: policy?.training === true,
+    countryName: countryIso ? (COUNTRY_NAMES[countryIso.toUpperCase()] ?? countryIso.toUpperCase()) : null,
+    uptime30d: ep.uptime_last_30m ?? null,
+  };
+}
+
+// Fetch the model's endpoints + provider catalog, return enriched info for
+// all endpoints. Returns null if the slug doesn't exist or has no endpoints.
+export async function fetchModelInfo(slug: string): Promise<PinnedModelInfo | null> {
   const [endpointsBody, providersBody] = await Promise.all([
-    fetchJson(ENDPOINTS_URL) as Promise<{
-      data?: { endpoints?: Endpoint[] };
+    fetchJson(endpointsUrl(slug)) as Promise<{
+      data?: { id?: string; name?: string; endpoints?: RawEndpoint[] };
     }>,
-    fetchJson(ALL_PROVIDERS_URL) as Promise<{
-      data?: ProviderCatalogEntry[];
-    }>,
+    fetchJson(ALL_PROVIDERS_URL) as Promise<{ data?: ProviderCatalogEntry[] }>,
   ]);
 
-  const endpoints = endpointsBody.data?.endpoints ?? [];
+  const rawEndpoints = endpointsBody.data?.endpoints ?? [];
+  if (rawEndpoints.length === 0) return null;
+
   const catalog = new Map<string, ProviderCatalogEntry>();
   for (const p of providersBody.data ?? []) {
     catalog.set(p.name, p);
     catalog.set(p.displayName, p);
   }
 
-  const providers: ProviderInfo[] = [];
-  for (const ep of endpoints) {
-    if (ep.quantization !== "fp8") continue;
-    const outputPricePerM = Number(ep.pricing?.completion ?? 0) * 1_000_000;
-    if (!Number.isFinite(outputPricePerM)) continue;
-    if (outputPricePerM > MAX_OUTPUT_PRICE_PER_M) continue;
-    // status 0 = healthy; negative = degraded/down — still list it but the
-    // user can see uptime and decide.
-    const cat = catalog.get(ep.provider_name);
-    const policy = cat?.dataPolicy;
-    const countryIso = cat?.headquarters ?? cat?.datacenters?.[0] ?? null;
-    const snap = THROUGHPUT_SNAPSHOT[ep.tag];
-    const liveThroughput = ep.throughput_last_30m ?? null;
-    // Prefer live API throughput; fall back to the scraped snapshot so the
-    // column + sort are useful until OpenRouter populates the field.
-    const throughput = liveThroughput ?? snap?.throughput ?? null;
-    providers.push({
-      tag: ep.tag,
-      name: ep.provider_name,
-      quantization: ep.quantization,
-      outputPricePerM,
-      throughput,
-      throughputSnapshot: liveThroughput == null && snap != null,
-      latency: snap?.latency ?? null,
-      uptime30d: ep.uptime_last_30m ?? null,
-      zeroRetention: policy?.retainsPrompts === false,
-      trainsOnPrompts: policy?.training === true,
-      countryIso: countryIso ?? null,
-      countryName: countryName(countryIso ?? null),
-      termsUrl: policy?.termsOfServiceURL ?? null,
-      privacyUrl: policy?.privacyPolicyURL ?? null,
-    });
-  }
-
-  // Sort by throughput DESC (nulls last), then uptime DESC, then price ASC.
-  // Throughput comes from the live API when available, else the scraped
-  // snapshot — so the fastest providers rise to the top either way.
-  providers.sort((a, b) => {
-    const tpA = a.throughput ?? -1;
-    const tpB = b.throughput ?? -1;
-    if (tpA !== tpB) return tpB - tpA;
-    const upA = a.uptime30d ?? -1;
-    const upB = b.uptime30d ?? -1;
-    if (upA !== upB) return upB - upA;
-    return a.outputPricePerM - b.outputPricePerM;
+  // Sort by output price ascending — cheapest first. This is the order the
+  // UI shows the endpoints, and the order we use for price-ceiling checks.
+  const sorted = [...rawEndpoints].sort((a, b) => {
+    const pa = Number(a.pricing?.completion ?? Infinity);
+    const pb = Number(b.pricing?.completion ?? Infinity);
+    return pa - pb;
   });
 
-  _cache = { at: Date.now(), providers };
-  log.debug("providers.list", { count: providers.length, model: MODEL });
-  return providers;
+  return {
+    slug,
+    name: endpointsBody.data?.name ?? slug,
+    endpoints: sorted.map((ep) => enrichEndpoint(ep, catalog)),
+  };
 }
 
-// Non-throwing variant for the API route: returns an empty list on failure so
-// the UI degrades gracefully (no provider table) instead of 500ing.
-export async function listEligibleProvidersSafe(): Promise<ProviderInfo[]> {
+// Find the cheapest endpoint from a PinnedModelInfo. Used for price-ceiling
+// checks when the user hasn't pinned a specific endpoint.
+function cheapestEndpoint(info: PinnedModelInfo): EndpointInfo {
+  return info.endpoints.reduce((best, ep) =>
+    ep.completionPricePerM < best.completionPricePerM ? ep : best,
+  );
+}
+
+// Validate that a model slug exists and its cheapest endpoint meets our price
+// ceilings. If an endpointTag is provided, validate that specific endpoint
+// instead. Used at save time (API route) and call time (agent loop / llm.ts).
+export async function validateModelSlug(
+  slug: string,
+  endpointTag?: string | null,
+): Promise<ValidationResult> {
+  const trimmed = slug.trim();
+  if (!trimmed) return { ok: false, error: "Model slug is empty." };
+
+  let info: PinnedModelInfo | null;
   try {
-    return await listEligibleProviders();
+    info = await fetchModelInfo(trimmed);
   } catch (e) {
-    log.warn("providers.list_failed", { error: (e as Error).message });
-    return [];
+    log.warn("providers.validate_fetch_failed", { slug: trimmed, error: (e as Error).message });
+    return { ok: false, error: `Could not reach OpenRouter to validate "${trimmed}".` };
   }
+
+  if (!info) {
+    return { ok: false, error: `"${trimmed}" is not a known OpenRouter model. Copy the slug from openrouter.ai/models.` };
+  }
+
+  const target = endpointTag
+    ? info.endpoints.find((e) => e.tag === endpointTag)
+    : cheapestEndpoint(info);
+
+  if (!target) {
+    return { ok: false, error: `Endpoint "${endpointTag}" not found for "${trimmed}".`, info };
+  }
+
+  if (target.promptPricePerM > MAX_INPUT_PRICE_PER_M || target.completionPricePerM > MAX_OUTPUT_PRICE_PER_M) {
+    return {
+      ok: false,
+      error: `Price too high. Input: $${target.promptPricePerM.toFixed(2)}/M (max $${MAX_INPUT_PRICE_PER_M}), Output: $${target.completionPricePerM.toFixed(2)}/M (max $${MAX_OUTPUT_PRICE_PER_M}).`,
+      info,
+    };
+  }
+
+  return { ok: true, info };
 }
 
-// Validate a user's chosen provider tags against the live eligible set.
-// Returns the tags that are actually eligible (drops stale/invalid ones), or
-// null if the list is empty — null means "no pinning, let OpenRouter pick".
-export async function resolveProviderTags(
-  chosen: string[] | null,
-): Promise<string[] | null> {
-  if (!chosen || chosen.length === 0) return null;
-  const eligible = await listEligibleProvidersSafe();
-  if (eligible.length === 0) return null;
-  const valid = new Set(eligible.map((p) => p.tag));
-  const filtered = chosen.filter((t) => valid.has(t));
-  return filtered.length > 0 ? filtered : null;
+// Resolve the effective model + provider prefs for a call. If the user has a
+// pinned model, re-validate it (one fetch to OpenRouter). If valid, use the
+// pinned model. If stale (price spiked / model removed), fall back to the
+// default (MODEL + buildProviderPrefs) and log. The pin stays in the DB —
+// next call re-checks.
+export type EffectiveRouting = {
+  model: string;
+  provider: ProviderPrefs | PinnedModelPrefs | PinnedEndpointPrefs;
+  pinned: boolean;
+};
+
+export async function resolveRouting(
+  pinnedSlug: string | null,
+  pinnedEndpoint: string | null = null,
+): Promise<EffectiveRouting> {
+  if (!pinnedSlug) {
+    return { model: MODEL, provider: buildProviderPrefs(), pinned: false };
+  }
+
+  const result = await validateModelSlug(pinnedSlug, pinnedEndpoint);
+  if (result.ok) {
+    if (pinnedEndpoint) {
+      return { model: pinnedSlug, provider: buildPinnedEndpointPrefs(pinnedEndpoint), pinned: true };
+    }
+    return { model: pinnedSlug, provider: buildPinnedPrefs(), pinned: true };
+  }
+
+  log.warn("providers.pin_fallback", {
+    pinned: pinnedSlug,
+    endpoint: pinnedEndpoint,
+    reason: result.error,
+    fallback: MODEL,
+  });
+  return { model: MODEL, provider: buildProviderPrefs(), pinned: false };
 }

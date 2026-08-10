@@ -2,8 +2,8 @@ import OpenAI from "openai";
 import { log, preview } from "@/lib/log";
 import { recordLlmUsage } from "@/lib/usage";
 import { MODEL } from "@/lib/model";
+import { resolveRouting } from "@/lib/providers";
 import { getPreferences } from "@/lib/preferences";
-import { resolveProviderTags } from "@/lib/providers";
 
 // OpenRouter is OpenAI-compatible. We point the openai SDK at it so the same
 // code works for the breakdown call (this milestone) and the agent loop (M5).
@@ -50,26 +50,22 @@ export async function callForJson<T>(
   const tag = opts.tag ?? tool.name;
   const maxTokens = opts.maxTokens ?? 800;
 
-  // Resolve the user's chosen OpenRouter providers (if any) so even
-  // one-off structured calls respect their privacy/cost selection.
-  let providerOrder: string[] | null = null;
-  if (opts.userId) {
-    const prefs = getPreferences(opts.userId);
-    providerOrder = await resolveProviderTags(prefs.provider_tags);
-  }
+  const prefs = opts.userId ? getPreferences(opts.userId) : null;
+  const routing = await resolveRouting(prefs?.pinned_model ?? null, prefs?.pinned_endpoint ?? null);
 
   log.debug("llm.call_for_json.start", {
     tag,
     tool: tool.name,
     msgs: messages.length,
     max_tokens: maxTokens,
-    providers: providerOrder ?? "auto",
+    model: routing.model,
+    pinned: routing.pinned,
     user_msg: preview(messages[messages.length - 1]?.content ?? "", 160),
   });
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     const res = await getLlm().chat.completions.create({
-      model: MODEL,
+      model: routing.model,
       messages,
       tools: [
         {
@@ -85,10 +81,9 @@ export async function callForJson<T>(
       tool_choice: { type: "function", function: { name: tool.name } },
       temperature: opts.temperature ?? 0.2,
       max_tokens: attempt === 1 ? maxTokens : Math.max(maxTokens, 2000),
-      // OpenRouter-specific: pin to the user's selected providers. The openai
-      // SDK strips unknown fields under strict types, so we cast — the field
-      // is passed straight through to OpenRouter's router.
-      ...(providerOrder ? { provider: { order: providerOrder, allow_fallbacks: false } } : {}),
+      // OpenRouter-specific: if user pinned a model, route to it (re-validated
+      // above via resolveRouting). Else default cost-optimized routing.
+      provider: routing.provider,
     } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming);
 
     const usage = res.usage as
@@ -98,7 +93,7 @@ export async function callForJson<T>(
       recordLlmUsage({
         userId: opts.userId ?? null,
         tag,
-        model: MODEL,
+        model: routing.model,
         promptTokens: usage.prompt_tokens ?? 0,
         completionTokens: usage.completion_tokens ?? 0,
         totalTokens: usage.total_tokens ?? 0,

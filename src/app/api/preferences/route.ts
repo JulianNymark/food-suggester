@@ -3,7 +3,7 @@ import { handleApiError, json, apiError } from "@/lib/api";
 import { getDb } from "@/lib/db";
 import { getPreferences } from "@/lib/preferences";
 import { isValidTimezone } from "@/lib/time";
-import { listEligibleProvidersSafe } from "@/lib/providers";
+import { validateModelSlug, type PinnedModelInfo } from "@/lib/providers";
 
 const VALID_DIETS = [
   "omnivore",
@@ -48,7 +48,8 @@ export async function PUT(req: Request) {
           exercise_hours_per_week?: unknown;
           exercise_intensity?: unknown;
           timezone?: unknown;
-          provider_tags?: unknown;
+          pinned_model?: unknown;
+          pinned_endpoint?: unknown;
         }
       | null;
 
@@ -146,21 +147,50 @@ export async function PUT(req: Request) {
         return apiError(400, "invalid_timezone", "timezone must be a valid IANA timezone name, or null to clear");
       }
     }
-    if (body?.provider_tags !== undefined) {
-      if (body.provider_tags === null) {
-        patch.provider_tags = null;
-      } else if (
-        Array.isArray(body.provider_tags) &&
-        body.provider_tags.every((t) => typeof t === "string" && t.length > 0 && t.length < 64)
-      ) {
-        // Validate against the live eligible set so a user can't pin to a
-        // tag that no longer exists or was never valid.
-        const eligible = await listEligibleProvidersSafe();
-        const valid = new Set(eligible.map((p) => p.tag));
-        const filtered = body.provider_tags.filter((t) => valid.has(t));
-        patch.provider_tags = filtered.length > 0 ? JSON.stringify(filtered) : null;
+    if (body?.pinned_model !== undefined) {
+      if (body.pinned_model === null) {
+        patch.pinned_model = null;
+        patch.pinned_endpoint = null;
+      } else if (typeof body.pinned_model === "string" && body.pinned_model.trim().length > 0 && body.pinned_model.length < 128) {
+        const result = await validateModelSlug(body.pinned_model);
+        if (!result.ok) {
+          return json(
+            { error: { code: "invalid_model", message: result.error }, modelInfo: result.info ?? null },
+            400,
+          );
+        }
+        patch.pinned_model = result.info.slug;
+        // Clear any stale endpoint pin ONLY when the model actually changes.
+        // Re-saving the same slug (e.g. user clicks Save again after picking
+        // an endpoint) must NOT wipe the endpoint.
+        if (body.pinned_endpoint === undefined) {
+          const current = getPreferences(me.id);
+          if (current.pinned_model !== result.info.slug) {
+            patch.pinned_endpoint = null;
+          }
+        }
       } else {
-        return apiError(400, "invalid_provider_tags", "provider_tags must be an array of provider tag strings, or null to clear");
+        return apiError(400, "invalid_model", "pinned_model must be a non-empty model slug string (e.g. \"openai/gpt-5-mini\"), or null to clear");
+      }
+    }
+    if (body?.pinned_endpoint !== undefined) {
+      if (body.pinned_endpoint === null) {
+        patch.pinned_endpoint = null;
+      } else if (typeof body.pinned_endpoint === "string" && body.pinned_endpoint.trim().length > 0 && body.pinned_endpoint.length < 128) {
+        const slug = (patch.pinned_model as string) ?? getPreferences(me.id).pinned_model;
+        if (!slug) {
+          return apiError(400, "invalid_endpoint", "Set pinned_model before pinned_endpoint.");
+        }
+        const result = await validateModelSlug(slug, body.pinned_endpoint);
+        if (!result.ok) {
+          return json(
+            { error: { code: "invalid_endpoint", message: result.error }, modelInfo: result.info ?? null },
+            400,
+          );
+        }
+        patch.pinned_endpoint = body.pinned_endpoint.trim();
+      } else {
+        return apiError(400, "invalid_endpoint", "pinned_endpoint must be a non-empty endpoint tag string (e.g. \"crusoe/fp8\"), or null to clear");
       }
     }
 
@@ -177,7 +207,18 @@ export async function PUT(req: Request) {
        ON CONFLICT(user_id) DO UPDATE SET ${sets}, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')`,
     ).run(me.id, ...vals, ...vals);
 
-    return json({ preferences: getPreferences(me.id) });
+    const updated = getPreferences(me.id);
+
+    // If we just saved a pinned_model, return its info (with all endpoints)
+    // so the UI can display it + offer endpoint selection without a second
+    // round trip.
+    let modelInfo: PinnedModelInfo | null = null;
+    if (updated.pinned_model) {
+      const result = await validateModelSlug(updated.pinned_model, updated.pinned_endpoint);
+      modelInfo = result.ok ? result.info : (result.info ?? null);
+    }
+
+    return json({ preferences: updated, modelInfo });
   } catch (e) {
     return handleApiError(e);
   }

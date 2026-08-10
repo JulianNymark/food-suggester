@@ -93,7 +93,8 @@ export type UserPreferences = {
   activity_level_set: boolean;
   timezone: string;
   timezone_set: boolean;
-  provider_tags: string[] | null;
+  pinned_model: string | null;
+  pinned_endpoint: string | null;
 };
 
 type PreferencesRow = {
@@ -111,7 +112,8 @@ type PreferencesRow = {
   exercise_hours_per_week: number | null;
   exercise_intensity: string | null;
   timezone: string | null;
-  provider_tags: string | null;
+  pinned_model: string | null;
+  pinned_endpoint: string | null;
 };
 
 const LIFESTYLE_LEVELS = new Set<string>(Object.keys(LIFESTYLE_MULTIPLIERS));
@@ -124,7 +126,7 @@ export function getPreferences(userId: number): UserPreferences {
     .prepare(
       `SELECT diet, allergies, quick_easy, disliked_ingredients, notes, gender,
               weight_kg, age, height_cm, activity_level, lifestyle_activity,
-              exercise_hours_per_week, exercise_intensity, timezone, provider_tags
+              exercise_hours_per_week, exercise_intensity, timezone, pinned_model, pinned_endpoint
        FROM preferences WHERE user_id = ?`,
     )
     .get(userId) as PreferencesRow | undefined;
@@ -132,18 +134,6 @@ export function getPreferences(userId: number): UserPreferences {
   const activityValid = row?.activity_level != null && ACTIVITY_LEVELS.has(row.activity_level);
   const lifestyleValid = row?.lifestyle_activity != null && LIFESTYLE_LEVELS.has(row.lifestyle_activity);
   const intensityValid = row?.exercise_intensity != null && INTENSITY_LEVELS.has(row.exercise_intensity);
-
-  let providerTags: string[] | null = null;
-  if (row?.provider_tags) {
-    try {
-      const parsed = JSON.parse(row.provider_tags);
-      if (Array.isArray(parsed) && parsed.every((t) => typeof t === "string")) {
-        providerTags = parsed.length > 0 ? parsed : null;
-      }
-    } catch {
-      providerTags = null;
-    }
-  }
 
   return {
     diet: row?.diet ?? null,
@@ -168,7 +158,8 @@ export function getPreferences(userId: number): UserPreferences {
     activity_level_set: activityValid,
     timezone: isValidTimezone(row?.timezone) ? row!.timezone! : DEFAULT_TIMEZONE,
     timezone_set: isValidTimezone(row?.timezone),
-    provider_tags: providerTags,
+    pinned_model: row?.pinned_model ?? null,
+    pinned_endpoint: row?.pinned_endpoint ?? null,
   };
 }
 

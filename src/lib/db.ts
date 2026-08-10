@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS preferences (
   height_cm            REAL,        -- used for TDEE. NULL = use default.
   activity_level       TEXT,        -- sedentary|light|moderate|active|very_active. NULL = use default.
   timezone             TEXT,        -- IANA tz, e.g. "Europe/Oslo". NULL = UTC.
-  provider_tags        TEXT,        -- JSON array of OpenRouter provider tags the user allows (e.g. ["novita/fp8"]). NULL = no pinning, let OpenRouter pick.
+  pinned_model         TEXT,        -- OpenRouter model slug the user pinned (e.g. "openai/gpt-5-mini"). NULL = use default cost-optimized routing on glm-5.2.
+  pinned_endpoint      TEXT,        -- OpenRouter provider endpoint tag (e.g. "crusoe/fp8") within the pinned_model. NULL = auto-pick cheapest.
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
@@ -662,6 +663,16 @@ const MIGRATIONS: Migration[] = [
       //   - chloride: 5/58 (USDA doesn't report; agent estimates from sodium)
       //   - chromium: 7/58 (Fineli-only trace mineral; USDA doesn't carry it)
       db.prepare(`UPDATE nutrients SET gap_suppressed = 1 WHERE slug IN ('water','biotin','choline','chloride','chromium')`).run();
+    },
+  },
+  {
+    version: 19,
+    description: "preferences: add pinned_model + pinned_endpoint columns (user-pinned OpenRouter model slug + optional provider endpoint tag)",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(preferences)`).all() as { name: string }[];
+      const has = new Set(cols.map((c) => c.name));
+      if (!has.has("pinned_model")) db.exec(`ALTER TABLE preferences ADD COLUMN pinned_model TEXT`);
+      if (!has.has("pinned_endpoint")) db.exec(`ALTER TABLE preferences ADD COLUMN pinned_endpoint TEXT`);
     },
   },
 ];
