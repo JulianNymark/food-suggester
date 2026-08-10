@@ -188,6 +188,7 @@ export function Chat() {
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const wasPending = useRef(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const hasPending = turns.some((t) => t.role === "assistant" && t.status === "pending");
 
@@ -237,6 +238,16 @@ export function Chat() {
       if (pollTimer.current) clearTimeout(pollTimer.current);
     };
   }, [hasPending, turns, fetchTurns, router]);
+
+  // Stick-to-bottom: scroll the chat log to the bottom whenever turns change,
+  // but only if the user is already near the bottom — so scrolling up to read
+  // earlier messages isn't yanked away by an incoming poll tick.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }, [turns]);
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
@@ -321,7 +332,7 @@ export function Chat() {
         busy={clearBusy}
         onConfirm={clearHistory}
       />
-      <div style={{ maxHeight: "55vh", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
+      <div ref={scrollRef} style={{ maxHeight: "55vh", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, paddingRight: 12, scrollbarGutter: "stable" }}>
         {!loading && turns.length === 0 && (
           <>
             <p className="muted" style={{ fontSize: "0.9rem", padding: "0.5rem 0" }}>
