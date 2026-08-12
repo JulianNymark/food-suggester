@@ -2,6 +2,7 @@ import { requireUser } from "@/lib/auth";
 import { handleApiError, json, apiError } from "@/lib/api";
 import { runAgentLoop } from "@/lib/agent/loop";
 import { getWindow, checkRateLimit } from "@/lib/agent/window";
+import { registerAbort, unregisterAbort } from "@/lib/agent/cancel";
 import { clientIpFromHeaders, locateIp } from "@/lib/geo";
 import { getDb } from "@/lib/db";
 import { log } from "@/lib/log";
@@ -77,6 +78,18 @@ export async function POST(req: Request) {
       `UPDATE chat_turns SET status = 'pending', transcript = '[]' WHERE id = ?`,
     ).run(assistantTurnId);
 
+    // Abort controller for cancel support: the client can POST
+    // /api/chat/cancel { turnId } to abort the in-flight loop. Registered
+    // here, unregistered when the loop settles.
+    const controller = new AbortController();
+    registerAbort(assistantTurnId, controller);
+
+    // Derive the app's own public base URL from the request, for the
+    // keepalive self-ping (see loop.ts). fly.io's proxy sets x-forwarded-proto.
+    const proto = req.headers.get("x-forwarded-proto") ?? "https";
+    const host = req.headers.get("host");
+    const appBaseUrl = host ? `${proto}://${host}` : null;
+
     // Fire-and-forget: the loop runs in the background; the response returns
     // immediately with the turn IDs. The promise handler updates the
     // assistant row in place on resolve/reject. The loop also streams the
@@ -89,6 +102,8 @@ export async function POST(req: Request) {
       window,
       locale,
       turnId: assistantTurnId,
+      signal: controller.signal,
+      appBaseUrl,
     })
       .then(({ reply, transcript, iterations }) => {
         db.prepare(
@@ -114,6 +129,9 @@ export async function POST(req: Request) {
           error: msg,
           stack: (e as Error)?.stack,
         });
+      })
+      .finally(() => {
+        unregisterAbort(assistantTurnId);
       });
 
     return json({ userTurnId, assistantTurnId });

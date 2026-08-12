@@ -1,10 +1,12 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { Star } from "lucide-react";
 import { InfoButton } from "@/components/InfoButton";
 import {
   GROUP_LABEL,
   groupNutrients,
   isFatTotalLine,
+  macroChildren,
+  macroRoots,
   type NutrientGroup,
 } from "@/lib/nutrientGrouping";
 
@@ -108,12 +110,14 @@ function NutrientRow({
   weightKg,
   tdeeKcal,
   compact,
+  indent = 0,
 }: {
   n: BreakdownNutrient;
   description?: string | null;
   weightKg?: number;
   tdeeKcal?: number;
   compact?: boolean;
+  indent?: number;
 }) {
   const hasRdi = n.rdi_value != null && n.rdi_value > 0;
   const scaledPerKg = n.rdi_per_kg_value != null && n.rdi_per_kg_value > 0;
@@ -135,11 +139,19 @@ function NutrientRow({
     detail = noRdiReason(n.slug);
   }
 
-  return (
-    <div className={`nutri-row${compact ? " nutri-row--compact" : ""}`}>
+    return (
+    <div
+      className={`nutri-row${compact ? " nutri-row--compact" : ""}`}
+      style={indent ? { textAlign: "right" } : undefined}
+    >
       <div className="nutri-row-top">
         <span className="nutri-name">
-          <span className="nutri-name-text">{n.name}</span>
+          <span
+            className="nutri-name-text"
+            style={n.slug === "added_sugars" ? { opacity: 0.6 } : undefined}
+          >
+            {n.name}
+          </span>
           {!compact && <InfoButton label={n.name} description={description} detail={detail} className="flex-shrink-0" />}
         </span>
         <span className="nutri-amount">
@@ -207,20 +219,32 @@ export function NutritionBreakdown({
   ][];
   const restCount = restGroups.reduce((sum, [, items]) => sum + items.length, 0);
 
+  // Recursively render the macronutrient tree: parents first (in canonical
+  // order), each followed by its children indented one level deeper.
+  // carbohydrate → fiber + sugars → added_sugars.
+  const renderMacroTree = (items: BreakdownNutrient[], parentSlug: string | null, depth: number) => {
+    const nodes = parentSlug == null ? macroRoots(items) : macroChildren(items, parentSlug);
+    const out: ReactNode[] = [];
+    for (const n of nodes) {
+      out.push(
+        <NutrientRow
+          key={n.slug}
+          n={n}
+          description={nutrientMeta?.get(n.slug)?.description}
+          weightKg={weightKg}
+          tdeeKcal={tdeeKcal}
+          compact={compact}
+          indent={depth}
+        />,
+      );
+      out.push(...renderMacroTree(items, n.slug, depth + 1));
+    }
+    return out;
+  };
+
   return (
     <>
-      <div>
-        {macros.map((n) => (
-          <NutrientRow
-            key={n.slug}
-            n={n}
-            description={nutrientMeta?.get(n.slug)?.description}
-            weightKg={weightKg}
-            tdeeKcal={tdeeKcal}
-            compact={compact}
-          />
-        ))}
-      </div>
+      <div>{renderMacroTree(macros, null, 0)}</div>
 
       {restCount > 0 && (
         <details style={{ marginTop: macros.length ? 8 : 0 }}>

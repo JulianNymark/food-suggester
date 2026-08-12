@@ -615,10 +615,10 @@ export function nutritionSummary(
 // import path skips amount<=0 rows — so a meal of only whole fruit would
 // otherwise have no `added_sugars` row at all, and the headline "Added
 // sugars" macro would silently vanish from the macro list. Keep the list
-// stable: every category='macro' nutrient always appears, at 0% when
-// absent, rather than dropping out and looking like the metric doesn't
-// exist. (Total sugars is category='other' now, so it's NOT backfilled — it
-// only shows when an ingredient actually contributed.)
+// stable: every macro-tree nutrient always appears, at 0% when absent,
+// rather than dropping out and looking like the metric doesn't exist.
+// "sugars" (total) is NOT backfilled — it has no RDI and lives in the
+// "other" group; it only appears when an ingredient actually contributed.
 function backfillMacros(
   rows: NutrientTotal[],
   profile: { weightKg: number; gender?: Gender | null; tdeeKcal: number },

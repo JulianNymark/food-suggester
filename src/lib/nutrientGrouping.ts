@@ -11,6 +11,53 @@ export type NutrientLike = {
 
 export type NutrientGroup = "macro" | "fat" | "vitamin" | "mineral" | "other";
 
+// Canonical order + parent/child for the macronutrient group. Without
+// this, macros sort alphabetically ("Added sugars", "Carbohydrate",
+// "Energy", "Fiber", "Protein", "Sugars") which buries the headline
+// numbers and gives added_sugars the same visual weight as carbohydrate.
+// The tree reflects how the nutrients actually compose: carbohydrate is
+// the parent of fiber + sugars; sugars is the parent of added_sugars (a
+// USDA/DV subdivision). Starch isn't tracked separately — it's the
+// remainder of carbohydrate minus fiber and sugars.
+const MACRO_RANK: Record<string, number> = {
+  energy: 0,
+  carbohydrate: 1,
+  added_sugars: 2,
+  fiber: 3,
+  protein: 4,
+};
+
+const MACRO_PARENT: Record<string, string> = {
+  added_sugars: "carbohydrate",
+};
+
+export function macroParent(slug: string): string | null {
+  return MACRO_PARENT[slug] ?? null;
+}
+
+export function macroRank(slug: string): number {
+  return MACRO_RANK[slug] ?? 99;
+}
+
+// Returns the list of top-level macros (those with no parent in the
+// tree), in canonical order. Each may have children reachable via
+// macroParent.
+export function macroRoots<T extends NutrientLike>(items: T[]): T[] {
+  return items
+    .filter((n) => !macroParent(n.slug))
+    .sort((a, b) => macroRank(a.slug) - macroRank(b.slug));
+}
+
+// Children of a given parent slug, in canonical order.
+export function macroChildren<T extends NutrientLike>(
+  items: T[],
+  parentSlug: string,
+): T[] {
+  return items
+    .filter((n) => macroParent(n.slug) === parentSlug)
+    .sort((a, b) => macroRank(a.slug) - macroRank(b.slug));
+}
+
 const FAT_FAMILY_RE = /\bfat\b|\bcholesterol\b/i;
 
 const FAT_RANK: [RegExp, number][] = [
@@ -40,6 +87,11 @@ export function isFatTotalLine(name: string): boolean {
 }
 
 export function nutrientGroup(n: NutrientLike): NutrientGroup {
+  // Macro-tree membership is slug-driven (MACRO_RANK), not category-driven —
+  // "sugars" (total) is category='other' in the DB because it has no RDI,
+  // but it's still a child of carbohydrate in the display hierarchy and
+  // must group with the macros, not get buried in "other".
+  if (MACRO_RANK[n.slug] != null) return "macro";
   if (n.category === "macro") return "macro";
   if (FAT_FAMILY_RE.test(n.name)) return "fat";
   if (n.category === "vitamin") return "vitamin";
@@ -62,6 +114,11 @@ export function sortNutrients<T extends NutrientLike>(items: T[]): T[] {
     const ga = nutrientGroup(a);
     const gb = nutrientGroup(b);
     if (ga !== gb) return GROUP_ORDER.indexOf(ga) - GROUP_ORDER.indexOf(gb);
+    if (ga === "macro") {
+      const ra = macroRank(a.slug);
+      const rb = macroRank(b.slug);
+      if (ra !== rb) return ra - rb;
+    }
     if (ga === "fat") {
       const ra = fatRank(a.name);
       const rb = fatRank(b.name);

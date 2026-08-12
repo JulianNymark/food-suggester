@@ -3,7 +3,7 @@ import { getUser } from "@/lib/auth";
 import { getDb, seedNutrients } from "@/lib/db";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { effectiveRdi, type RdiRow } from "@/lib/meals";
-import { groupNutrients, GROUP_LABEL, isFatTotalLine } from "@/lib/nutrientGrouping";
+import { groupNutrients, GROUP_LABEL, isFatTotalLine, macroParent, macroRank } from "@/lib/nutrientGrouping";
 import { BackLink } from "@/components/BackLink";
 import Link from "next/link";
 
@@ -42,9 +42,13 @@ export default async function NutrientsPage() {
 
   function renderRow(n: Row) {
     const rdi = effectiveRdi(n, profile);
+    // Indent children of the macro tree (fiber/sugars under carbohydrate,
+    // added_sugars under sugars) so the composition hierarchy is visible.
+    const parent = macroParent(n.slug);
+    const indent = parent ? 1 : 0;
     return (
       <tr key={n.slug} style={{ borderBottom: "1px solid var(--border)" }}>
-        <td style={{ padding: 6 }}>{n.name}</td>
+        <td style={{ padding: 6, paddingLeft: 6 + indent * 16 }}>{n.name}</td>
         <td style={{ padding: 6 }}>{n.unit}</td>
         <td style={{ padding: 6 }}>
           {rdi != null ? Math.round(rdi * 10) / 10 : <span className="muted">unknown</span>}

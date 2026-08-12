@@ -112,9 +112,12 @@
   button:hover:enabled {
     border-color: var(--primary);
   }
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
+  button:disabled,
+  button[aria-disabled="true"] {
+    color: var(--muted);
+    border-color: var(--border);
+    background: oklch(0.96 0.005 100);
+    cursor: not-allowed;
   }
   input,
   textarea {
@@ -349,13 +352,13 @@
 @media (min-width: 64rem) {
   .nutri-row {
     display: grid;
-    grid-template-columns: 140px minmax(0, 1fr) 140px 22px;
+    grid-template-columns: 140px minmax(0, 1fr) 96px 22px;
     align-items: center;
-    column-gap: 12px;
+    column-gap: 24px;
     padding: 6px 0;
   }
   .nutri-row--compact {
-    grid-template-columns: 112px minmax(0, 1fr) 140px 20px;
+    grid-template-columns: 112px minmax(0, 1fr) 84px 20px;
     padding: 4px 0;
   }
   .nutri-row-top,
@@ -378,7 +381,7 @@
 .nutri-name {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   font-size: 0.9rem;
   min-width: 0;
 }
@@ -396,7 +399,9 @@
   font-size: 0.85rem;
   color: var(--muted);
   white-space: nowrap;
-  text-align: right;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .nutri-star {
   display: flex;

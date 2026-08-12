@@ -325,6 +325,8 @@ export async function runAgentLoop(opts: {
   window: ChatMessage[];
   locale?: { country?: string; region?: string } | null;
   turnId?: number; // assistant chat_turn row to stream incremental transcript into
+  signal?: AbortSignal | null; // cancel signal — checked between iterations + passed to LLM fetch
+  appBaseUrl?: string | null; // for self-ping keepalive (fly.io auto-stop prevention)
 }): Promise<AgentResult> {
   const llm = getLlm();
   const ctx: ToolCtx = {
@@ -369,8 +371,53 @@ export async function runAgentLoop(opts: {
     pinned: routing.pinned,
   });
 
+  // Self-ping keepalive: fly.io auto_stop_machines = 'stop' will shut down
+  // the machine when there's no inbound HTTP traffic. The POST /api/chat
+  // response returns immediately (fire-and-forget loop), so if the user
+  // closes their tab the machine looks idle and gets killed mid-loop.
+  // Pinging the app's own public health endpoint through fly's proxy every
+  // ~20s creates inbound traffic that keeps the machine alive until the
+  // loop finishes. No-op when appBaseUrl is absent (local dev).
+  const keepalive = opts.appBaseUrl
+    ? setInterval(() => {
+        fetch(`${opts.appBaseUrl}/api/health`)
+          .then((res) => {
+            log.debug("agent.keepalive.ping", {
+              status: res.status,
+              url: opts.appBaseUrl,
+              turn_id: opts.turnId ?? null,
+            });
+          })
+          .catch((e) => {
+            log.warn("agent.keepalive.fail", {
+              error: (e as Error)?.message ?? String(e),
+              turn_id: opts.turnId ?? null,
+            });
+          });
+      }, 20_000)
+    : null;
+
+  if (keepalive) {
+    log.info("agent.keepalive.start", {
+      url: opts.appBaseUrl,
+      interval_ms: 20_000,
+      turn_id: opts.turnId ?? null,
+    });
+  }
+
+  try {
   for (let i = 1; i <= MAX_ITERATIONS; i++) {
     log.debug("agent.loop.iteration", { iter: i, msgs: messages.length });
+
+    // Check for cancellation between iterations (and before the first one).
+    if (opts.signal?.aborted) {
+      log.info("agent.loop.cancelled", { iter: i, tools_called: transcript.length });
+      return {
+        reply: "(cancelled)",
+        transcript,
+        iterations: i - 1,
+      };
+    }
 
     const remaining = MAX_ITERATIONS - i;
     const notice = deadlineNotice(remaining);
@@ -389,7 +436,24 @@ export async function runAgentLoop(opts: {
       // OpenRouter-specific: pinned model (re-validated above) or default
       // cost-optimized routing.
       provider: routing.provider,
-    } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming);
+    } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming, opts.signal ? { signal: opts.signal } : undefined).catch((e: unknown) => {
+      // AbortSignal from cancel: the in-flight OpenRouter fetch was
+      // aborted. Return a clean cancel result instead of letting the
+      // error propagate to the loop's .catch() handler (which would
+      // mark the turn as 'error' rather than 'done').
+      if (opts.signal?.aborted) {
+        return null;
+      }
+      throw e;
+    });
+    if (res === null) {
+      log.info("agent.loop.cancelled", { iter: i, tools_called: transcript.length });
+      return {
+        reply: "(cancelled)",
+        transcript,
+        iterations: i - 1,
+      };
+    }
 
     const usage = res.usage as
       (OpenAI.CompletionUsage & { cost?: number }) | undefined;
@@ -520,4 +584,10 @@ export async function runAgentLoop(opts: {
     transcript,
     iterations: MAX_ITERATIONS,
   };
+  } finally {
+    if (keepalive) {
+      clearInterval(keepalive);
+      log.info("agent.keepalive.stop", { turn_id: opts.turnId ?? null });
+    }
+  }
 }

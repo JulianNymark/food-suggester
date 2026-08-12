@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Markdown } from "@/components/Markdown";
+import { X } from "lucide-react";
 import { ThinkingIndicator } from "@/components/ThinkingIndicator";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 
@@ -185,12 +186,15 @@ export function Chat() {
   const [err, setErr] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
+  const [queued, setQueued] = useState<string | null>(null);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const wasPending = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const hasPending = turns.some((t) => t.role === "assistant" && t.status === "pending");
+  const pendingTurnId = turns.find((t) => t.role === "assistant" && t.status === "pending")?.id ?? null;
+  const [cancelling, setCancelling] = useState(false);
 
   const fetchTurns = useCallback(async () => {
     try {
@@ -202,6 +206,45 @@ export function Chat() {
       // network blip — the poll interval will retry
     }
   }, []);
+
+  // Core send logic — takes a raw message string, independent of the input
+  // field state. Used both by the form submit handler and by the auto-send
+  // queue drain (when a queued message fires after the prior turn finishes).
+  const sendRaw = useCallback(async (text: string) => {
+    setErr(null);
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text }),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.status === 409) {
+        // Cross-tab/refresh race — a reply is already in flight server-side.
+        // Re-queue so it fires when the current turn finishes.
+        setErr("The agent is still working on your last message — queued.");
+        setQueued(text);
+        fetchTurns();
+        return;
+      }
+      if (!res.ok) {
+        setErr(body?.error?.message ?? `Failed (${res.status})`);
+        return;
+      }
+      // Optimistic append so the user's message appears instantly; the next
+      // poll tick reconciles with server truth (growing transcript, etc.).
+      const now = new Date().toISOString();
+      setTurns((prev) =>
+        [
+          ...prev,
+          { id: body.userTurnId, role: "user" as const, content: text, transcript: null, status: "done" as const, error: null, createdAt: now },
+          { id: body.assistantTurnId, role: "assistant" as const, content: "", transcript: [], status: "pending" as const, error: null, createdAt: now },
+        ].slice(-DISPLAY_LIMIT),
+      );
+    } catch {
+      setErr("Network error");
+    }
+  }, [fetchTurns]);
 
   // Initial hydration: re-populate the chat from the server on mount, so a
   // refresh or navigating back doesn't lose the last exchange or an
@@ -239,6 +282,13 @@ export function Chat() {
         router.refresh();
       }
       wasPending.current = false;
+      // Auto-drain the queue: if the user typed a message while the bot
+      // was replying, send it now that the turn is done.
+      if (queued) {
+        const msg = queued;
+        setQueued(null);
+        sendRaw(msg);
+      }
       return;
     }
     wasPending.current = true;
@@ -246,7 +296,7 @@ export function Chat() {
     return () => {
       if (pollTimer.current) clearTimeout(pollTimer.current);
     };
-  }, [hasPending, turns, fetchTurns, router]);
+  }, [hasPending, turns, fetchTurns, router, queued, sendRaw]);
 
   // Stick-to-bottom: scroll the chat log to the bottom whenever turns change,
   // but only if the user is already near the bottom — so scrolling up to read
@@ -261,46 +311,33 @@ export function Chat() {
   async function send(e: React.FormEvent) {
     e.preventDefault();
     const text = input.trim();
-    if (!text || hasPending) return;
-    setErr(null);
+    if (!text) return;    if (hasPending) {
+      // Queue the message — it auto-sends when the current turn finishes.
+      setQueued(text);
+      setInput("");
+      return;
+    }
     setInput("");
+    await sendRaw(text);
+  }
+
+  async function cancelAgent() {
+    if (cancelling || pendingTurnId == null) return;
+    setCancelling(true);
     try {
-      const res = await fetch("/api/chat", {
+      await fetch("/api/chat/cancel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ turnId: pendingTurnId }),
       });
-      const body = await res.json().catch(() => null);
-      if (res.status === 409) {
-        // Cross-tab/refresh race — a reply is already in flight server-side.
-        // Re-sync immediately so its pending bubble shows up right away.
-        setErr("The agent is still working on your last message.");
-        fetchTurns();
-        return;
-      }
-      if (!res.ok) {
-        setErr(body?.error?.message ?? `Failed (${res.status})`);
-        setInput(text);
-        return;
-      }
-      // Optimistic append so the user's message appears instantly; the next
-      // poll tick reconciles with server truth (growing transcript, etc.).
-      const now = new Date().toISOString();
-      setTurns((prev) =>
-        [
-          ...prev,
-          { id: body.userTurnId, role: "user" as const, content: text, transcript: null, status: "done" as const, error: null, createdAt: now },
-          { id: body.assistantTurnId, role: "assistant" as const, content: "", transcript: [], status: "pending" as const, error: null, createdAt: now },
-        ].slice(-DISPLAY_LIMIT),
-      );
     } catch {
-      setErr("Network error");
-      setInput(text);
+      // The poll will pick up the turn's final state regardless.
+    } finally {
+      setCancelling(false);
     }
   }
 
-  async function clearHistory() {
-    setClearBusy(true);
+  async function clearHistory() {    setClearBusy(true);
     try {
       const res = await fetch("/api/chat/turns", { method: "DELETE" });
       if (res.ok) setTurns([]);
@@ -411,6 +448,54 @@ export function Chat() {
 
       {err && <div style={{ color: "var(--warning)" }}>{err}</div>}
 
+      {queued && (
+        <div
+          style={{
+            alignSelf: "flex-end",
+            maxWidth: "85%",
+            minWidth: 0,
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+          }}
+        >
+          <div
+            style={{
+              overflowWrap: "anywhere",
+              minWidth: 0,
+              border: "1px dashed var(--border)",
+              background: "oklch(0.96 0.01 100)",
+              color: "var(--muted)",
+              borderRadius: 12,
+              padding: "10px 14px",
+              lineHeight: 1.5,
+              fontSize: "0.9rem",
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {queued}
+          </div>
+          <button
+            type="button"
+            onClick={() => setQueued(null)}
+            aria-label="Cancel queued message"
+            className="link-btn"
+            style={{
+              flexShrink: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 28,
+              height: 28,
+              borderRadius: "50%",
+              color: "var(--muted)",
+            }}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       <form onSubmit={send} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <textarea
           value={input}
@@ -424,17 +509,33 @@ export function Chat() {
           placeholder={"Message the dietitian… (Enter to send, Shift+Enter for new line)"}
           rows={4}
           style={{ width: "100%", minHeight: "120px", resize: "vertical" }}
-          disabled={hasPending}
           maxLength={8000}
+          required
           autoFocus
         />
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <span className="muted" style={{ fontSize: "0.8rem" }}>
             {input.length}/8000
           </span>
-          <button type="submit" disabled={hasPending || !input.trim()}>
-            {hasPending ? "…" : "Send"}
-          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            {hasPending && (
+              <button
+                type="button"
+                onClick={cancelAgent}
+                aria-disabled={cancelling || pendingTurnId == null}
+                style={
+                  cancelling || pendingTurnId == null
+                    ? undefined
+                    : { borderColor: "var(--danger)", color: "var(--danger)" }
+                }
+              >
+                {cancelling ? "Stopping…" : "Stop"}
+              </button>
+            )}
+            <button type="submit">
+              Send
+            </button>
+          </div>
         </div>
       </form>
     </div>
