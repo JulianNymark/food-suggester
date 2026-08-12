@@ -84,7 +84,10 @@ function summarizeResult(r: unknown): string {
   if ("ingredients" in obj) {
     const list = obj.ingredients as unknown[];
     if (list.length > 0) {
-      const names = list.slice(0, 3).map((i) => (i as { name?: string }).name ?? "?").join(", ");
+      const names = list.slice(0, 3).map((i) => {
+        const v = i as { name?: string; ingredient_name?: string };
+        return v.ingredient_name ?? v.name ?? "?";
+      }).join(", ");
       return `${list.length} ingredients${list.length > 3 ? ` (${names}…)` : `: ${names}`}`;
     }
     return "0 ingredients";

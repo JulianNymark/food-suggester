@@ -382,7 +382,7 @@ export async function runAgentLoop(opts: {
     ? setInterval(() => {
         fetch(`${opts.appBaseUrl}/api/health`)
           .then((res) => {
-            log.debug("agent.keepalive.ping", {
+            log.info("agent.keepalive.ping", {
               status: res.status,
               url: opts.appBaseUrl,
               turn_id: opts.turnId ?? null,
