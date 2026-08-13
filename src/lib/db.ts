@@ -80,7 +80,9 @@ CREATE TABLE IF NOT EXISTS ingredients (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
   name                TEXT NOT NULL UNIQUE,
   source              TEXT,                         -- "usda" | "web" | "llm" | "unresolved"
+  source_url          TEXT,                          -- retail/store web page URL (for web-sourced ingredients — the exact product page)
   usda_fdc_id         INTEGER,
+  fineli_food_id      INTEGER,
   last_verified_at   TEXT,                          -- last time nutrition was (re)fetched from upstream
   verification_status TEXT NOT NULL DEFAULT 'auto',  -- auto|verified|corrected — agent's judgement of the stored data
   agent_verified_at   TEXT,                          -- when the agent last sanity-checked / corrected this entry (null = never reviewed)
@@ -673,6 +675,24 @@ const MIGRATIONS: Migration[] = [
       const has = new Set(cols.map((c) => c.name));
       if (!has.has("pinned_model")) db.exec(`ALTER TABLE preferences ADD COLUMN pinned_model TEXT`);
       if (!has.has("pinned_endpoint")) db.exec(`ALTER TABLE preferences ADD COLUMN pinned_endpoint TEXT`);
+    },
+  },
+  {
+    version: 20,
+    description: "ingredients: add source_url (retail/store web page URL) + fineli_food_id columns, backfill fineli_food_id from raw JSON",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(ingredients)`).all() as { name: string }[];
+      const has = new Set(cols.map((c) => c.name));
+      if (!has.has("source_url")) db.exec(`ALTER TABLE ingredients ADD COLUMN source_url TEXT`);
+      if (!has.has("fineli_food_id")) db.exec(`ALTER TABLE ingredients ADD COLUMN fineli_food_id INTEGER`);
+      // Backfill fineli_food_id from the raw JSON blob for Fineli-only ingredients.
+      db.exec(
+        `UPDATE ingredients
+            SET fineli_food_id = CAST(json_extract(raw, '$.fineli_food_id') AS INTEGER)
+         WHERE fineli_food_id IS NULL
+           AND raw IS NOT NULL
+           AND json_extract(raw, '$.fineli_food_id') IS NOT NULL`,
+      );
     },
   },
 ];

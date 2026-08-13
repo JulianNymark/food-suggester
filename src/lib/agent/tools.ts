@@ -22,6 +22,9 @@ import {
   storeIngredientByFdcId,
   setIngredientNutrient,
   enrichWithFineli,
+  searchIngredientSources,
+  applyIngredientSources,
+  setIngredientSourceUrl,
   setIngredientNutrientsBatch,
   markIngredientVerified,
   reviewIngredient,
@@ -544,6 +547,96 @@ const refresh_ingredient = asTool(
     } catch (e) {
       if (e instanceof LookupError)
         return errShape(e.code, e.message, e.retryHint);
+      throw e;
+    }
+  },
+);
+
+const search_ingredient_sources = asTool(
+  "search_ingredient_sources",
+  "Search all sources an ingredient doesn't have a link for yet and return candidates with nutrient snapshots for you to judge. For each missing source, returns: USDA candidates (fdc_id + description + data_type + key macro snapshot), Fineli candidates (id + name + score + key macro snapshot), and web candidates (url + title + snippet). Does NOT mutate — you review the candidates, pick the ones that genuinely represent this ingredient, then call apply_ingredient_sources to commit the USDA/Fineli choices (which also fetches + overwrites the full nutrient data from those sources) and set_ingredient_source_url for the web/retail link. Any source may return no candidates — that's fine, skip it. Process in batches of 5-10 ingredients per turn.",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer", description: "The ingredient to search for missing source links." },
+    },
+    required: ["ingredient_id"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const id = num(args.ingredient_id);
+    if (!id) return errShape("bad_request", "ingredient_id required");
+    try {
+      const result = await searchIngredientSources(id);
+      return result;
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message, e.retryHint);
+      throw e;
+    }
+  },
+);
+
+const apply_ingredient_sources = asTool(
+  "apply_ingredient_sources",
+  "Commit the agent's chosen USDA and/or Fineli source(s) for an ingredient. Stamps the source IDs AND fetches the full nutrient data from each chosen source, overwriting the ingredient's nutrition: USDA is applied first (base nutrients), then Fineli enriches (fills trace minerals/flavonoids USDA lacks, without overwriting USDA values). Use after reviewing search_ingredient_sources candidates and judging which ones genuinely represent this ingredient. Pass at least one of usda_fdc_id or fineli_food_id. Auto-marks the ingredient 'corrected'. The ingredient is re-scanned for data quality issues (returned in data_quality if any).",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer", description: "The ingredient to update." },
+      usda_fdc_id: { type: "integer", description: "The USDA FoodData Central fdc_id you chose from search_ingredient_sources candidates. Omit if not applying a USDA source." },
+      fineli_food_id: { type: "integer", description: "The Fineli food id you chose from search_ingredient_sources candidates. Omit if not applying a Fineli source." },
+      verification_notes: { type: "string", description: "Optional: why you chose these sources / what you corrected." },
+    },
+    required: ["ingredient_id"],
+    additionalProperties: false,
+  },
+  async (args, ctx) => {
+    const id = num(args.ingredient_id);
+    if (!id) return errShape("bad_request", "ingredient_id required");
+    const usdaFdcId = num(args.usda_fdc_id) || undefined;
+    const fineliFoodId = num(args.fineli_food_id) || undefined;
+    if (!usdaFdcId && !fineliFoodId)
+      return errShape("bad_request", "at least one of usda_fdc_id or fineli_food_id required");
+    const notes = args.verification_notes != null ? String(args.verification_notes) : undefined;
+    try {
+      guardSharedMutation(id, ctx.userId, ctx.isAdmin);
+      const ingredient = await applyIngredientSources(id, {
+        usdaFdcId,
+        fineliFoodId,
+        verificationNotes: notes,
+      });
+      const dataQuality = scanIngredient(id);
+      return dataQuality.length > 0
+        ? { ingredient, data_quality: dataQuality }
+        : { ingredient };
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message, e.retryHint);
+      throw e;
+    }
+  },
+);
+
+const set_ingredient_source_url = asTool(
+  "set_ingredient_source_url",
+  "Set or clear the web/retail source URL for an ingredient. Use after reviewing search_ingredient_sources candidates and judging that a web result genuinely represents this exact product (e.g. the manufacturer's page, the store's product page). Pass null to clear a wrong link. This only sets the source_url column — it does NOT change nutrition data.",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer", description: "The ingredient to update." },
+      source_url: { type: ["string", "null"], description: "The web/retail URL, or null to clear." },
+    },
+    required: ["ingredient_id", "source_url"],
+    additionalProperties: false,
+  },
+  async (args) => {
+    const id = num(args.ingredient_id);
+    if (!id) return errShape("bad_request", "ingredient_id required");
+    const url = args.source_url == null ? null : String(args.source_url).trim();
+    if (url === "") return errShape("bad_request", "source_url must be a non-empty string or null");
+    try {
+      return setIngredientSourceUrl(id, url);
+    } catch (e) {
+      if (e instanceof LookupError) return errShape(e.code, e.message, e.retryHint);
       throw e;
     }
   },
@@ -1310,6 +1403,9 @@ export const ALL_TOOLS: ToolDef[] = [
   set_ingredient_nutrient,
   set_ingredient_nutrients,
   refresh_ingredient,
+  search_ingredient_sources,
+  apply_ingredient_sources,
+  set_ingredient_source_url,
   review_ingredient,
   mark_ingredient_verified,
   list_nutrients,

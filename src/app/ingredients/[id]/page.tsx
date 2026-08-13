@@ -6,6 +6,7 @@ import { getPreferences, estimateTdee } from "@/lib/preferences";
 import { NutritionBreakdown } from "@/components/NutritionBreakdown";
 import { BackLink } from "@/components/BackLink";
 import { effectiveRdi } from "@/lib/meals";
+import { usdaFoodUrl, fineliFoodUrl } from "@/lib/ingredients";
 
 export default async function IngredientDetailPage({
   params,
@@ -23,7 +24,7 @@ export default async function IngredientDetailPage({
   const db = getDb();
   const ingredient = db
     .prepare(
-      `SELECT id, name, source, usda_fdc_id, last_verified_at,
+      `SELECT id, name, source, source_url, usda_fdc_id, fineli_food_id, last_verified_at,
               verification_status, agent_verified_at, verification_notes
        FROM ingredients WHERE id = ?`,
     )
@@ -32,8 +33,10 @@ export default async function IngredientDetailPage({
         id: number;
         name: string;
         source: string;
-        usda_fdc_id: number;
-        last_verified_at: string;
+        source_url: string | null;
+        usda_fdc_id: number | null;
+        fineli_food_id: number | null;
+        last_verified_at: string | null;
         verification_status: string;
         agent_verified_at: string | null;
         verification_notes: string | null;
@@ -109,18 +112,29 @@ export default async function IngredientDetailPage({
       <section className="card">
         <h1>{ingredient.name}</h1>
         <p className="muted">
-          Source:{" "}
-          {ingredient.usda_fdc_id ? (
-            <a
-              href={`https://fdc.nal.usda.gov/food-details/${ingredient.usda_fdc_id}/nutrients`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              USDA #{ingredient.usda_fdc_id}
-            </a>
-          ) : (
-            ingredient.source
-          )}
+          Sources:{" "}
+          {[
+            ingredient.usda_fdc_id
+              ? { label: `USDA #${ingredient.usda_fdc_id}`, href: usdaFoodUrl(ingredient.usda_fdc_id) }
+              : null,
+            ingredient.fineli_food_id
+              ? { label: `Fineli #${ingredient.fineli_food_id}`, href: fineliFoodUrl(ingredient.fineli_food_id) }
+              : null,
+            ingredient.source_url
+              ? { label: "web / retail", href: ingredient.source_url }
+              : null,
+          ]
+            .filter(Boolean)
+            .map((s, i, arr) => (
+              <span key={s!.href}>
+                <a href={s!.href} target="_blank" rel="noreferrer">
+                  {s!.label}
+                </a>
+                {i < arr.length - 1 ? " · " : ""}
+              </span>
+            ))}
+          {(!ingredient.usda_fdc_id && !ingredient.fineli_food_id && !ingredient.source_url) &&
+            ingredient.source}
           {" · fetched "}
           {ingredient.last_verified_at ?? "never"}
           {verifiedBadge && (
