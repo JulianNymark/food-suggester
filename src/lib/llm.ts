@@ -4,6 +4,7 @@ import { recordLlmUsage } from "@/lib/usage";
 import { MODEL } from "@/lib/model";
 import { resolveRouting } from "@/lib/providers";
 import { getPreferences } from "@/lib/preferences";
+import { currentSignal } from "@/lib/signal";
 
 // OpenRouter is OpenAI-compatible. We point the openai SDK at it so the same
 // code works for the breakdown call (this milestone) and the agent loop (M5).
@@ -84,7 +85,7 @@ export async function callForJson<T>(
       // OpenRouter-specific: if user pinned a model, route to it (re-validated
       // above via resolveRouting). Else default cost-optimized routing.
       provider: routing.provider,
-    } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming);
+    } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming, { signal: currentSignal() });
 
     const usage = res.usage as
       | (OpenAI.CompletionUsage & { cost?: number })

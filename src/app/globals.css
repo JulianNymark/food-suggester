@@ -352,13 +352,13 @@
 @media (min-width: 64rem) {
   .nutri-row {
     display: grid;
-    grid-template-columns: 140px minmax(0, 1fr) 96px 22px;
+    grid-template-columns: 140px minmax(0, 1fr) 130px 22px;
     align-items: center;
     column-gap: 24px;
     padding: 6px 0;
   }
   .nutri-row--compact {
-    grid-template-columns: 112px minmax(0, 1fr) 84px 20px;
+    grid-template-columns: 112px minmax(0, 1fr) 112px 20px;
     padding: 4px 0;
   }
   .nutri-row-top,
@@ -400,8 +400,6 @@
   color: var(--muted);
   white-space: nowrap;
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .nutri-star {
   display: flex;

@@ -8,6 +8,7 @@ import { todayInTimezone } from "@/lib/time";
 import { buildTools, type ToolCtx } from "@/lib/agent/tools";
 import { log, preview } from "@/lib/log";
 import { recordLlmUsage } from "@/lib/usage";
+import { loopSignal } from "@/lib/signal";
 
 // 25 iterations gives room for multi-task messages (e.g. "log this, fix the
 // nuts, and correct the jam" — each task needs lookup + maybe a review pass +
@@ -515,8 +516,26 @@ export async function runAgentLoop(opts: {
           log.warn("agent.loop.unknown_tool", { tool: name });
         } else {
           try {
-            result = await fn(args);
+            // Run the tool inside the loop's AbortSignal context so
+            // callForJson (deep in meals/extract/ingredients) can abort its
+            // in-flight LLM fetch when the user cancels — no need to thread
+            // `signal` through every lib function signature.
+            result = await loopSignal.run(
+              opts.signal ?? undefined,
+              () => fn(args),
+            );
           } catch (e) {
+            if (opts.signal?.aborted) {
+              // The tool's in-flight LLM call was aborted by cancel. Bail
+              // like the top-level fetch abort rather than recording a
+              // spurious tool_error and looping again.
+              log.info("agent.loop.cancelled", { iter: i, tools_called: transcript.length });
+              return {
+                reply: "(cancelled)",
+                transcript,
+                iterations: i - 1,
+              };
+            }
             result = {
               error: {
                 code: "tool_error",

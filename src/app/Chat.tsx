@@ -189,10 +189,11 @@ export function Chat() {
   const [err, setErr] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
-  const [queued, setQueued] = useState<string | null>(null);
+  const [queued, setQueued] = useState<string[]>([]);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const wasPending = useRef(false);
+  const cancellingRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const hasPending = turns.some((t) => t.role === "assistant" && t.status === "pending");
@@ -226,7 +227,7 @@ export function Chat() {
         // Cross-tab/refresh race — a reply is already in flight server-side.
         // Re-queue so it fires when the current turn finishes.
         setErr("The agent is still working on your last message — queued.");
-        setQueued(text);
+        setQueued((q) => [...q, text]);
         fetchTurns();
         return;
       }
@@ -285,11 +286,11 @@ export function Chat() {
         router.refresh();
       }
       wasPending.current = false;
-      // Auto-drain the queue: if the user typed a message while the bot
-      // was replying, send it now that the turn is done.
-      if (queued) {
-        const msg = queued;
-        setQueued(null);
+      // Auto-drain the queue: if the user typed messages while the bot
+      // was replying, send the next one now that the turn is done.
+      if (queued.length > 0) {
+        const msg = queued[0];
+        setQueued((q) => q.slice(1));
         sendRaw(msg);
       }
       return;
@@ -316,7 +317,7 @@ export function Chat() {
     const text = input.trim();
     if (!text) return;    if (hasPending) {
       // Queue the message — it auto-sends when the current turn finishes.
-      setQueued(text);
+      setQueued((q) => [...q, text]);
       setInput("");
       return;
     }
@@ -325,7 +326,8 @@ export function Chat() {
   }
 
   async function cancelAgent() {
-    if (cancelling || pendingTurnId == null) return;
+    if (cancellingRef.current || pendingTurnId == null) return;
+    cancellingRef.current = true;
     setCancelling(true);
     try {
       await fetch("/api/chat/cancel", {
@@ -336,6 +338,7 @@ export function Chat() {
     } catch {
       // The poll will pick up the turn's final state regardless.
     } finally {
+      cancellingRef.current = false;
       setCancelling(false);
     }
   }
@@ -451,8 +454,9 @@ export function Chat() {
 
       {err && <div style={{ color: "var(--warning)" }}>{err}</div>}
 
-      {queued && (
+      {queued.map((msg, i) => (
         <div
+          key={i}
           style={{
             alignSelf: "flex-end",
             maxWidth: "85%",
@@ -476,11 +480,11 @@ export function Chat() {
               whiteSpace: "pre-wrap",
             }}
           >
-            {queued}
+            {msg}
           </div>
           <button
             type="button"
-            onClick={() => setQueued(null)}
+            onClick={() => setQueued((q) => q.filter((_, idx) => idx !== i))}
             aria-label="Cancel queued message"
             className="link-btn"
             style={{
@@ -497,7 +501,7 @@ export function Chat() {
             <X size={16} />
           </button>
         </div>
-      )}
+      ))}
 
       <form onSubmit={send} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <textarea
