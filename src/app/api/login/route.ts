@@ -1,6 +1,12 @@
 import { getDb } from "@/lib/db";
 import { verifyPassword, setSessionCookie } from "@/lib/auth";
 import { apiError, handleApiError, json } from "@/lib/api";
+import { clientIpFromHeaders } from "@/lib/geo";
+import {
+  loginBlocked,
+  recordLoginFailure,
+  resetLoginLimit,
+} from "@/lib/rateLimit";
 
 export async function POST(req: Request) {
   try {
@@ -12,15 +18,30 @@ export async function POST(req: Request) {
     if (!username || !password)
       return apiError(400, "bad_request", "username and password required");
 
+    const ip = clientIpFromHeaders(req.headers) ?? "unknown";
+    const key = `${ip}:${username}`;
+    const rl = loginBlocked(key);
+    if (rl.blocked)
+      return apiError(
+        429,
+        "rate_limited",
+        `Too many attempts. Try again in ${rl.retryAfter}s.`,
+      );
+
     const db = getDb();
     const existing = db
       .prepare(`SELECT public_id, password_hash FROM users WHERE username = ?`)
       .get(username) as { public_id: string; password_hash: string } | undefined;
 
-    if (!existing)
+    if (!existing) {
+      recordLoginFailure(key);
       return apiError(404, "not_found", "No such user. Register first.");
-    if (!verifyPassword(password, existing.password_hash))
+    }
+    if (!verifyPassword(password, existing.password_hash)) {
+      recordLoginFailure(key);
       return apiError(401, "wrong_password", "Incorrect password.");
+    }
+    resetLoginLimit(key);
     await setSessionCookie(existing.public_id);
     return json({ ok: true });
   } catch (e) {

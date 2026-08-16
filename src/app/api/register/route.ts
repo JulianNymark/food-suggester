@@ -1,6 +1,8 @@
 import { getDb, newPublicId } from "@/lib/db";
 import { hashPassword, setSessionCookie } from "@/lib/auth";
 import { apiError, handleApiError, json } from "@/lib/api";
+import { clientIpFromHeaders } from "@/lib/geo";
+import { checkRegisterLimit } from "@/lib/rateLimit";
 
 export async function POST(req: Request) {
   try {
@@ -13,8 +15,17 @@ export async function POST(req: Request) {
       return apiError(400, "bad_request", "username and password required");
     if (username.length > 40)
       return apiError(400, "bad_request", "username too long (40 max)");
-    if (password.length < 4)
-      return apiError(400, "bad_request", "password too short (4 min)");
+    if (password.length < 8)
+      return apiError(400, "bad_request", "password too short (8 min)");
+
+    const ip = clientIpFromHeaders(req.headers) ?? "unknown";
+    const rl = checkRegisterLimit(ip);
+    if (!rl.ok)
+      return apiError(
+        429,
+        "rate_limited",
+        `Too many registrations. Try again in ${rl.retryAfter}s.`,
+      );
 
     const db = getDb();
     const settings = db

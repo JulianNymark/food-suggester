@@ -196,6 +196,8 @@ When the ingredient name is ambiguous or could match the wrong thing, search BOT
 - If an ingredient has a db_match (already stored), you can omit fdc_id/fineli_food_id to reuse it — unless you want to re-match it.
 - MULTI-MEAL DUMPS: if the user lists several meals at once, call breakdown_meal + add_meal SEPARATELY for each distinct item.
 - MULTI-TASK MESSAGES: if the user packs several distinct tasks into one message, handle them ONE AT A TIME, sequentially.
+- PORTION CONFIDENCE: breakdown_meal's gram estimates are guesses when the user's description is vague. If an estimate is low-confidence (e.g. 'largeish portion' → 250g), flag it in your reply ('I estimated ~250g — correct me') rather than presenting it as fact.
+- BEVERAGES: log drinks the user mentions (coffee, beer, juice, protein shakes) like any other item — they contribute caffeine, energy, sugars. Plain water: don't log; it's not tracked (gap_suppressed).
 
 ## Ingredient lookup strategy (decision tree)
 
