@@ -32,6 +32,15 @@ data-driven dietitian.
   candidate that actually fits what your body needs today.
 - **What you see == what the agent sees.** The UI and the agent use the same
   HTTP API. Every page renders the same data the agent reads and edits.
+- **Scan or snap to log.** A barcode scanner button (ZXing, all browsers)
+  hits OpenFoodFacts for packaged products; a camera button snaps a plate
+  photo, sends it to a separate vision model (`VISION_MODEL`, defaults to
+  `google/gemini-3.7-flash` — the agent model `glm-5.2` is text-only),
+  and returns an editable ingredient list before logging. The photo bytes
+  never touch disk or any table.
+- **Bring your own key.** The shared OpenRouter wallet can run dry. Each
+  user can add their own OpenRouter API key in Preferences — requests then
+  route through their account, guaranteeing tokens and uninterrupted usage.
 
 ## Stack
 
@@ -57,10 +66,12 @@ Required env vars:
 
 | Var | Purpose |
 |---|---|
-| `OPENROUTER_TOKEN` | OpenRouter API key for the LLM agent |
+| `OPENROUTER_TOKEN` | OpenRouter API key for the LLM agent (shared wallet; users may add their own in Preferences) |
 | `USDA_TOKEN` | USDA FoodData Central API key (free, 1000 req/hr) |
 | `SESSION_SECRET` | Long random string for signing session cookies |
 | `BASE_URL` | Public URL of the deployment (used for self-referential links) |
+| `VISION_MODEL` | Optional. OpenRouter model slug for photo meal breakdown (default `google/gemini-3.7-flash`). Must support image input. |
+| `IMAGE_MODEL` | Optional. OpenRouter model slug for ingredient icon generation (default `google/gemini-3.1-flash-image-preview`). Must support image output. |
 | `AGENT_RATE_LIMIT_PER_HOUR` | Optional. Max chat messages per user per hour (default 30) |
 | `DATA_DIR` | Optional. Where `food.db` lives (default `./data`) |
 | `LOG_LEVEL` | Optional. `debug` for verbose logs (default `info`) |
@@ -183,9 +194,15 @@ throughput, descending).
 
 ## Auth model
 
-Trust-based, no passwords. Enter a username on first visit — that's your
-"login", stored as a signed cookie. The first registered user becomes admin.
-Admins can turn off public registration and create one-off users.
+Server-side revocable sessions. Login creates a random 32-byte bearer token
+stored (as sha256) in a `sessions` table joined to the user; the cookie
+carries the raw token. Sessions slide (extend on use when <15d remain) and
+expire after 30d. Logout deletes the row, so a replayed cookie no longer
+resolves. "Log out everywhere" (Preferences → Your data) deletes every
+session for the user except the current one. Pre-migration-21 HMAC cookies
+became invalid at deploy — users re-login once. The first registered user
+becomes admin. Admins can turn off public registration and create one-off
+users.
 
 ## Project status
 

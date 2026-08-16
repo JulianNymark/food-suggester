@@ -5,6 +5,7 @@ import { MODEL } from "@/lib/model";
 import { resolveRouting } from "@/lib/providers";
 import { getPreferences } from "@/lib/preferences";
 import { currentSignal } from "@/lib/signal";
+import { getDb } from "@/lib/db";
 
 // OpenRouter is OpenAI-compatible. We point the openai SDK at it so the same
 // code works for the breakdown call (this milestone) and the agent loop (M5).
@@ -13,14 +14,40 @@ const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 
 export { MODEL };
 
+// Shared client using the server's OPENROUTER_TOKEN (the shared wallet).
+// Per-user tokens (when a user supplies their own OpenRouter API key to
+// keep the app running when the shared wallet is empty) get their own
+// cached client via getLlmForToken(token).
 let _client: OpenAI | null = null;
+const _userClients = new Map<string, OpenAI>();
 
-export function getLlm(): OpenAI {
+export function getLlm(token?: string | null): OpenAI {
+  // A user-supplied token takes precedence over the shared env key.
+  if (token) {
+    let c = _userClients.get(token);
+    if (c) return c;
+    c = new OpenAI({
+      baseURL: OPENROUTER_BASE,
+      apiKey: token,
+      defaultHeaders: {
+        "HTTP-Referer": process.env.BASE_URL ?? "http://localhost:3000",
+        "X-Title": "food-suggester",
+      },
+    });
+    _userClients.set(token, c);
+    // Bound the cache so a pathological number of distinct keys can't leak
+    // memory indefinitely. 64 is far more than the user count.
+    if (_userClients.size > 64) {
+      const firstKey = _userClients.keys().next().value;
+      if (firstKey) _userClients.delete(firstKey);
+    }
+    return c;
+  }
   if (_client) return _client;
   const apiKey = process.env.OPENROUTER_TOKEN;
   if (!apiKey) {
-    throw new Error(
-      "OPENROUTER_TOKEN not set — cannot call the LLM. Add it to .env.",
+    throw new OpenRouterWalletError(
+      "OPENROUTER_TOKEN not set — cannot call the LLM. Add it to .env, or set your own OpenRouter API key in Preferences.",
     );
   }
   _client = new OpenAI({
@@ -32,6 +59,48 @@ export function getLlm(): OpenAI {
     },
   });
   return _client;
+}
+
+// Resolve a user's personal OpenRouter token from preferences (null when
+// unset → caller falls back to the shared wallet via getLlm()).
+export function getUserOpenRouterToken(userId: number): string | null {
+  const row = getDb()
+    .prepare(`SELECT openrouter_token FROM preferences WHERE user_id = ?`)
+    .get(userId) as { openrouter_token: string | null } | undefined;
+  const t = row?.openrouter_token;
+  return t && t.length > 0 ? t : null;
+}
+
+// Friendly error type for wallet/credit failures. Surfaced to the user as
+// an actionable message pointing them to Preferences to add their own key.
+export class OpenRouterWalletError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OpenRouterWalletError";
+  }
+}
+
+// Inspect a thrown error from the OpenAI SDK and, when it indicates the
+// OpenRouter wallet is out of credits (HTTP 402) or the token is invalid,
+// return a friendly, actionable message. Returns null when the error is
+// something else (network, 5xx, etc.) — the caller keeps the original.
+export function friendlyOpenRouterError(e: unknown, userHasOwnKey: boolean): string | null {
+  const err = e as { status?: number; message?: string } | undefined;
+  const status = err?.status;
+  const msg = (err?.message ?? String(e)).toLowerCase();
+  // 402 Payment Required — OpenRouter wallet out of credits.
+  if (status === 402 || /insufficient(?:_|\s)credits?|payment required|out of credit|wallet/.test(msg)) {
+    return userHasOwnKey
+      ? "Your OpenRouter API key is out of credits. Top up at openrouter.ai/credits, then try again."
+      : "The shared OpenRouter wallet is out of credits. Add your own OpenRouter API key in Preferences → Your API key to keep using the app.";
+  }
+  // 401 — invalid token. Only mention the user's key if they have one set.
+  if (status === 401 || /unauthorized|invalid api key|incorrect api key/i.test(msg)) {
+    return userHasOwnKey
+      ? "Your OpenRouter API key was rejected (invalid or revoked). Check it in Preferences → Your API key, or clear it to fall back to the shared wallet."
+      : null; // shared-key 401 is a server misconfig, not user-actionable here
+  }
+  return null;
 }
 
 // One structured tool-call round trip. We force the model to call `tool` with
@@ -53,6 +122,9 @@ export async function callForJson<T>(
 
   const prefs = opts.userId ? getPreferences(opts.userId) : null;
   const routing = await resolveRouting(prefs?.pinned_model ?? null, prefs?.pinned_endpoint ?? null);
+  // A user's own OpenRouter token (set in Preferences) overrides the shared
+  // wallet — guarantees them tokens/app usage when the shared wallet is empty.
+  const userToken = opts.userId ? getUserOpenRouterToken(opts.userId) : null;
 
   log.debug("llm.call_for_json.start", {
     tag,
@@ -61,11 +133,12 @@ export async function callForJson<T>(
     max_tokens: maxTokens,
     model: routing.model,
     pinned: routing.pinned,
+    own_key: !!userToken,
     user_msg: preview(messages[messages.length - 1]?.content ?? "", 160),
   });
 
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const res = await getLlm().chat.completions.create({
+    const res = await getLlm(userToken).chat.completions.create({
       model: routing.model,
       messages,
       tools: [
@@ -85,7 +158,13 @@ export async function callForJson<T>(
       // OpenRouter-specific: if user pinned a model, route to it (re-validated
       // above via resolveRouting). Else default cost-optimized routing.
       provider: routing.provider,
-    } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming, { signal: currentSignal() });
+    } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming, { signal: currentSignal() }).catch((e: unknown) => {
+      // Friendly 402 / wallet-empty: surface an actionable message pointing
+      // the user to Preferences to add their own OpenRouter key.
+      const friendly = friendlyOpenRouterError(e, !!userToken);
+      if (friendly) throw new OpenRouterWalletError(friendly);
+      throw e;
+    });
 
     const usage = res.usage as
       | (OpenAI.CompletionUsage & { cost?: number })

@@ -6,6 +6,7 @@ import { extractIngredientNutrition, extractNutrientMeta } from "@/lib/extract";
 import type { NutrientMeta } from "@/lib/nutrients";
 import { searchBestFineliMatch, searchFineliFoods, searchFineliFoodCandidates, getFineliNutrients } from "@/lib/fineli";
 import { log } from "@/lib/log";
+import { ensureIcon } from "@/lib/icons";
 import { ratio as fuzzRatio, partial_ratio as fuzzPartialRatio, token_set_ratio as fuzzTokenSetRatio } from "fuzzball";
 
 function normalizeUnit(usdaUnit: string): string {
@@ -275,10 +276,16 @@ export async function lookupIngredient(
   userId?: number | null,
 ): Promise<StoredIngredient> {
   const existing = getIngredientByName(name);
-  if (existing) return existing;
+  if (existing) {
+    void ensureIcon(existing.id, existing.name, userId);
+    return existing;
+  }
 
   const fuzzy = findIngredientByNormalizedName(name, userId);
-  if (fuzzy) return fuzzy;
+  if (fuzzy) {
+    void ensureIcon(fuzzy.id, fuzzy.name, userId);
+    return fuzzy;
+  }
 
   // Try USDA first, but fall back to Fineli if USDA is unavailable.
   let usdaMatch: Awaited<ReturnType<typeof searchBestMatch>> | null = null;
@@ -290,16 +297,22 @@ export async function lookupIngredient(
   if (usdaMatch) {
     const stored = await storeFromUsda(name, usdaMatch, userId);
     await enrichWithFineli(stored.id, name, userId);
-    return getIngredientById(stored.id)!;
+    const ing = getIngredientById(stored.id)!;
+    void ensureIcon(ing.id, ing.name, userId);
+    return ing;
   }
 
   // USDA miss or error → try Fineli before web fallback.
   const fineliMatch = searchBestFineliMatch(name);
   if (fineliMatch) {
-    return storeFromFineli(name, fineliMatch.id, userId);
+    const ing = await storeFromFineli(name, fineliMatch.id, userId);
+    void ensureIcon(ing.id, ing.name, userId);
+    return ing;
   }
 
-  return storeFromWeb(name, userId);
+  const ing = await storeFromWeb(name, userId);
+  void ensureIcon(ing.id, ing.name, userId);
+  return ing;
 }
 
 // Store a specific USDA food by its fdcId (the agent picked it from the
@@ -787,7 +800,11 @@ export async function refreshIngredientNutrition(ingredientId: number, userId?: 
   // Re-cross-reference with Fineli (stamps fineli_food_id + fills trace
   // minerals/flavonoids USDA lacks).
   await enrichWithFineli(ingredientId, row.name, userId);
-  return getIngredientById(ingredientId)!;
+  const refreshed = getIngredientById(ingredientId)!;
+  // Pre-warm the ingredient's icon (fire-and-forget) so a refresh also
+  // fills a missing icon — the icon gen is independent of nutrition data.
+  void ensureIcon(refreshed.id, refreshed.name, userId);
+  return refreshed;
 }
 
 // Stamp missing source IDs on an existing ingredient by searching the DB(s)

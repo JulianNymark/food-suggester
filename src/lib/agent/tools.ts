@@ -48,6 +48,7 @@ import {
 } from "@/lib/nutrients";
 import { getPreferences, type Gender } from "@/lib/preferences";
 import { todayInTimezone, isValidTimezone } from "@/lib/time";
+import { regenerateIcon, regenerateMealIcon } from "@/lib/icons";
 
 // The agent never sees SQL. Each tool maps to a lib call (the same code the
 // /api/* routes use — "what you see == what the agent sees"). Errors come back
@@ -1243,6 +1244,61 @@ const delete_ingredient = asTool(
   },
 );
 
+const regenerate_icon = asTool(
+  "regenerate_icon",
+  "Regenerate (reroll) the food icon for an ingredient. Deletes the existing webp and fires a fresh image-generation call. Admin only — icon generation costs LLM credits and icons are shared across all users. "
+  + "TRIGGERS: the user asks to 'regenerate', 'redo', 'reroll', 'refresh', or 'fix' the icon(s) for one or more ingredients — e.g. 'regenerate the icons for walnuts and oats', 'redo the icon for my protein shake', 'the walnuts icon looks wrong, reroll it'. "
+  + "Do NOT confuse this with research/lookup: if the user wants icon changes, call regenerate_icon, NOT search_ingredients/search_usda_foods. "
+  + "This tool takes ingredient_id (a number), not a name. When the user gives NAMES instead of IDs (the usual case), first resolve each name to its ingredient_id via search_ingredients (fuzzy name search) or get_ingredient (exact name), then call regenerate_icon once per ingredient. Batch by resolving all names in parallel, then regenerating all in parallel. "
+  + "Returns immediately; the new icon lands in a few seconds (a reload picks it up).",
+  {
+    type: "object",
+    properties: {
+      ingredient_id: { type: "integer", description: "The ingredient whose icon to regenerate." },
+    },
+    required: ["ingredient_id"],
+    additionalProperties: false,
+  },
+  async (args, ctx) => {
+    if (!ctx.isAdmin)
+      return errShape("requires_admin", "Regenerating icons costs LLM credits and icons are shared across all users. Ask an admin to do this.");
+    const id = num(args.ingredient_id);
+    if (!id) return errShape("bad_request", "ingredient_id required");
+    const ing = getIngredientById(id);
+    if (!ing) return errShape("not_found", `ingredient #${id} not found`);
+    // Fire-and-forget: the tool returns immediately; the gen runs in the
+    // background. A reload of the chips/ingredient page picks up the new webp.
+    void regenerateIcon(ing.id, ing.name, ctx.userId);
+    return { ok: true, ingredient_id: ing.id, name: ing.name, note: "icon regeneration started — reload in a few seconds to see the new icon" };
+  },
+);
+
+const regenerate_meal_icon = asTool(
+  "regenerate_meal_icon",
+  "Regenerate (reroll) the food icon for a MEAL (not an ingredient). Deletes the existing webp and fires a fresh image-generation call, keyed on the meal's verbatim description (so identical meal text shares one icon across users). Admin only — icon generation costs LLM credits and meal icons are shared. "
+  + "TRIGGERS: the user asks to regenerate / reroll / refresh the icon for a MEAL they've logged — e.g. 'regenerate the icon for my oatmeal with banana', 'reroll the tunco vegan icon', 'my breakfast icon looks wrong, redo it'. "
+  + "Do NOT confuse with regenerate_icon (which takes ingredient_id and is for ingredient-level icons). If the user names a single-ingredient food (banana, rice), prefer regenerate_icon with the ingredient's id; for a composite meal description, use this tool. "
+  + "Takes the meal's description verbatim (a string). Returns immediately; the new icon lands in a few seconds.",
+  {
+    type: "object",
+    properties: {
+      description: { type: "string", description: "The meal's verbatim description (the same text shown as the meal chip name)." },
+    },
+    required: ["description"],
+    additionalProperties: false,
+  },
+  async (args, ctx) => {
+    if (!ctx.isAdmin)
+      return errShape("requires_admin", "Regenerating icons costs LLM credits and icons are shared across all users. Ask an admin to do this.");
+    const desc = str(args.description);
+    if (!desc) return errShape("bad_request", "description required");
+    // Fire-and-forget — the tool returns immediately; the gen runs in the
+    // background. A reload of the chips view picks up the new webp.
+    void regenerateMealIcon(desc, ctx.userId);
+    return { ok: true, description: desc, note: "meal icon regeneration started — reload in a few seconds to see the new icon" };
+  },
+);
+
 const suggest_meals = asTool(
   "suggest_meals",
   "Suggest meals that cover the user's current nutrient gaps. Returns 1-3 candidates with reasoning, plus the full gap/macro/ceiling picture. Respects diet/allergies/dislikes. Pass gaps yourself or omit to have it call get_nutrition_gaps internally.",
@@ -1417,6 +1473,8 @@ export const ALL_TOOLS: ToolDef[] = [
   delete_ingredient_nutrient,
   merge_ingredients,
   delete_ingredient,
+  regenerate_icon,
+  regenerate_meal_icon,
   convert_units,
   register_nutrient_overlap,
   scan_data_quality,

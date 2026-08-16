@@ -1,6 +1,7 @@
-import { getUser } from "@/lib/auth";
-import { handleApiError, json } from "@/lib/api";
+import { getUser, requireUser, clearSessionCookie } from "@/lib/auth";
+import { handleApiError, json, apiError } from "@/lib/api";
 import { getDb } from "@/lib/db";
+import { log } from "@/lib/log";
 
 export async function GET() {
   try {
@@ -34,6 +35,23 @@ export async function GET() {
           }
         : null,
     });
+  } catch (e) {
+    return handleApiError(e);
+  }
+}
+
+// DELETE /api/me: delete the user's account. FK cascades wipe preferences,
+// meals, chat_turns, sessions; llm_usage has ON DELETE SET NULL (keeps
+// anonymous cost rows). Clears the session cookie. Returns { ok: true }.
+export async function DELETE() {
+  try {
+    const me = await requireUser();
+    const db = getDb();
+    const info = db.prepare(`DELETE FROM users WHERE id = ?`).run(me.id);
+    if (info.changes === 0) return apiError(404, "not_found", "account not found");
+    await clearSessionCookie();
+    log.info("account.deleted", { user_id: me.id });
+    return json({ ok: true });
   } catch (e) {
     return handleApiError(e);
   }

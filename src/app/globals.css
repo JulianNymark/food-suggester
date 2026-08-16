@@ -549,3 +549,26 @@
     opacity: 0.7;
   }
 }
+
+/* Suggestion-chip placeholder: while a meal icon generates server-side the
+   chip shows a lucide UtensilsCrossed that pulsates (opacity ramp) — nicer
+   than a corner ring-spinner. The hash URL swaps in when the poll sees it. */
+@keyframes chip-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+.chip-pulse {
+  animation: chip-pulse 1.4s ease-in-out infinite;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chip-pulse {
+    animation: none;
+    color: var(--muted);
+  }
+}

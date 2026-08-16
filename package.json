@@ -19,6 +19,8 @@
     "@radix-ui/react-popover": "1.1.23",
     "@radix-ui/react-tooltip": "1.2.16",
     "@uiw/react-heat-map": "^2.3.4",
+    "@zxing/browser": "^0.2.1",
+    "@zxing/library": "^0.23.0",
     "better-sqlite3": "12.11.1",
     "chart.js": "^4.5.1",
     "chartjs-adapter-date-fns": "^3.0.0",
@@ -37,6 +39,7 @@
     "react-markdown": "^10.1.0",
     "recharts": "^3.10.1",
     "remark-gfm": "^4.0.1",
+    "sharp": "^0.35.3",
     "tailwind-merge": "3.6.0",
     "zod": "4.4.3"
   },

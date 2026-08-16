@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { formatRelativeTime } from "@/lib/time";
 
-type User = { public_id: string; username: string; is_admin: boolean; created_at: string };
+type User = { public_id: string; username: string; is_admin: boolean; created_at: string; last_seen_at: string | null };
 
 export default function AdminActions({
   mePublicId,
@@ -198,7 +199,10 @@ export default function AdminActions({
                 <strong style={{ fontSize: "1rem" }}>{u.username}</strong>
                 <span className="muted">{u.is_admin ? "admin" : "user"}</span>
                 <span className="muted" style={{ fontSize: "0.82rem" }}>
-                  {u.created_at}
+                  joined {u.created_at}
+                </span>
+                <span className="muted" style={{ fontSize: "0.82rem" }}>
+                  {u.last_seen_at ? `last seen ${formatRelativeTime(u.last_seen_at)}` : "never signed in"}
                 </span>
               </div>
               <div

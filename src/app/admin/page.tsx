@@ -2,7 +2,8 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
-import { getApiQuota, getLlmUsageByUser, getLlmUsageTotals, getLlmUsageTotalsForUser } from "@/lib/usage";
+import { getApiQuota, getLlmUsageByTag, getLlmUsageByUserAndTag, getLlmUsageTotals, getLlmUsageTotalsForUser, tagLabel } from "@/lib/usage";
+import { formatRelativeTime } from "@/lib/time";
 import { BackLink } from "@/components/BackLink";
 import AdminActions from "./AdminActions";
 import DangerZone from "./DangerZone";
@@ -23,12 +24,17 @@ export default async function AdminPage() {
 
   const db = getDb();
   const users = db
-    .prepare(`SELECT public_id, username, is_admin, created_at FROM users ORDER BY id`)
-    .all() as { public_id: string; username: string; is_admin: number; created_at: string }[];
+    .prepare(
+      `SELECT u.public_id, u.username, u.is_admin, u.created_at,
+              (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS last_seen_at
+       FROM users u ORDER BY u.id`,
+    )
+    .all() as { public_id: string; username: string; is_admin: number; created_at: string; last_seen_at: string | null }[];
   const settings = db
     .prepare(`SELECT registration_open, max_users FROM settings WHERE id = 1`)
     .get() as { registration_open: number; max_users: number };
-  const usageByUser = getLlmUsageByUser();
+  const usageByUser = getLlmUsageByUserAndTag();
+  const usageByTag = getLlmUsageByTag();
   const usda = getApiQuota("usda");
   const llmGlobal = getLlmUsageTotals();
   const llmMine = getLlmUsageTotalsForUser(me.id);
@@ -57,6 +63,33 @@ export default async function AdminPage() {
         <p className="muted" style={{ fontSize: "0.9rem" }}>
           LLM cost: ${llmMine.cost_usd.toFixed(4)} (you, {llmMine.requests} calls) · ${llmGlobal.cost_usd.toFixed(4)} (all users, {llmGlobal.requests} calls).
         </p>
+        {usageByTag.length > 0 && (
+          <>
+            <h3 style={{ fontSize: "0.95rem", marginTop: "1rem", marginBottom: "0.4rem" }}>Cost by purpose</h3>
+            <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", minWidth: 360 }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
+                    <th style={{ padding: "4px 8px" }}>Purpose</th>
+                    <th style={{ padding: "4px 8px" }}>Requests</th>
+                    <th style={{ padding: "4px 8px" }}>Tokens</th>
+                    <th style={{ padding: "4px 8px" }}>Cost (USD)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usageByTag.map((row) => (
+                    <tr key={row.tag ?? "unknown"} style={{ borderBottom: "1px solid var(--border)" }}>
+                      <td style={{ padding: "4px 8px" }}>{tagLabel(row.tag)}</td>
+                      <td style={{ padding: "4px 8px" }}>{row.requests}</td>
+                      <td style={{ padding: "4px 8px" }}>{row.total_tokens.toLocaleString()}</td>
+                      <td style={{ padding: "4px 8px" }}>${row.cost_usd.toFixed(4)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </section>
 
       <section className="card" style={{ marginTop: "1rem" }}>
@@ -102,29 +135,54 @@ export default async function AdminPage() {
       </section>
 
       <section className="card" style={{ marginTop: "1rem" }}>
-        <h2>LLM usage by user</h2>
+        <h2>LLM usage by user × purpose</h2>
         {usageByUser.length === 0 ? (
           <p className="muted">No LLM calls recorded yet.</p>
         ) : (
           <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", minWidth: 420 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", minWidth: 480 }}>
               <thead>
                 <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
                   <th style={{ padding: "4px 8px" }}>User</th>
+                  <th style={{ padding: "4px 8px" }}>Purpose</th>
                   <th style={{ padding: "4px 8px" }}>Requests</th>
                   <th style={{ padding: "4px 8px" }}>Tokens</th>
                   <th style={{ padding: "4px 8px" }}>Cost (USD)</th>
                 </tr>
               </thead>
               <tbody>
-                {usageByUser.map((row) => (
-                  <tr key={row.user_id ?? "unattributed"} style={{ borderBottom: "1px solid var(--border)" }}>
-                    <td style={{ padding: "4px 8px" }}>{row.username ?? "(unattributed / background)"}</td>
-                    <td style={{ padding: "4px 8px" }}>{row.requests}</td>
-                    <td style={{ padding: "4px 8px" }}>{row.total_tokens.toLocaleString()}</td>
-                    <td style={{ padding: "4px 8px" }}>${row.cost_usd.toFixed(4)}</td>
-                  </tr>
-                ))}
+                {usageByUser.map((row, i) => {
+                  const prev = usageByUser[i - 1];
+                  const showUser = !prev || prev.user_id !== row.user_id;
+                  const groupStart = i > 0 && showUser;
+                  return (
+                    <tr
+                      key={i}
+                      style={{
+                        borderBottom: "1px solid var(--border)",
+                        ...(groupStart ? { borderTop: "2px solid var(--border)" } : {}),
+                        ...(showUser ? { background: "oklch(0.55 0.01 100 / 0.045)" } : {}),
+                      }}
+                    >
+                      <td style={{ padding: showUser ? "8px 8px 4px" : "4px 8px", whiteSpace: "nowrap" }}>
+                        {showUser ? (
+                          <>
+                            <div style={{ fontWeight: 600 }}>{row.username ?? "(unattributed / background)"}</div>
+                            {row.last_seen_at && (
+                              <div className="muted" style={{ fontSize: "0.72rem", marginTop: 1 }}>
+                                last seen {formatRelativeTime(row.last_seen_at)}
+                              </div>
+                            )}
+                          </>
+                        ) : null}
+                      </td>
+                      <td style={{ padding: "4px 8px" }}>{tagLabel(row.tag)}</td>
+                      <td style={{ padding: "4px 8px" }}>{row.requests}</td>
+                      <td style={{ padding: "4px 8px" }}>{row.total_tokens.toLocaleString()}</td>
+                      <td style={{ padding: "4px 8px" }}>${row.cost_usd.toFixed(4)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

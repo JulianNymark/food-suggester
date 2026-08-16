@@ -30,8 +30,8 @@ export async function POST(req: Request) {
 
     const db = getDb();
     const existing = db
-      .prepare(`SELECT public_id, password_hash FROM users WHERE username = ?`)
-      .get(username) as { public_id: string; password_hash: string } | undefined;
+      .prepare(`SELECT id, public_id, password_hash FROM users WHERE username = ?`)
+      .get(username) as { id: number; public_id: string; password_hash: string } | undefined;
 
     if (!existing) {
       recordLoginFailure(key);
@@ -42,7 +42,7 @@ export async function POST(req: Request) {
       return apiError(401, "wrong_password", "Incorrect password.");
     }
     resetLoginLimit(key);
-    await setSessionCookie(existing.public_id);
+    await setSessionCookie(existing.id);
     return json({ ok: true });
   } catch (e) {
     return handleApiError(e);

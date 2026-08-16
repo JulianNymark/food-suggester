@@ -231,27 +231,34 @@ export async function breakdownMealWithCandidates(
   userId?: number | null,
 ): Promise<BreakdownCandidate[]> {
   const items = await breakdownMeal(description, userId);
-  const candidates = await Promise.all(
-    items.map(async (item) => {
-      const existing = getIngredientByName(item.ingredient_name);
-      const dbMatch = existing
-        ? { id: existing.id, name: existing.name, source: existing.source }
-        : null;
-      const [usda, fineli] = await Promise.all([
-        searchFoodCandidates(item.ingredient_name, { pageSize: 5 }).catch(() => []),
-        Promise.resolve(searchFineliFoodCandidates(item.ingredient_name, 5)),
-      ]);
-      return {
-        ingredient_name: item.ingredient_name,
-        grams: item.grams,
-        portion_text: item.portion_text,
-        db_match: dbMatch,
-        usda_candidates: usda,
-        fineli_candidates: fineli,
-      };
-    }),
-  );
-  return candidates;
+  return Promise.all(items.map((item) => attachCandidates(item)));
+}
+
+// Attach db_match + USDA + Fineli candidates to a pre-broken-down item.
+// Shared by the agent's breakdownMealWithCandidates (text → LLM breakdown)
+// and the photo flow (vision model → items). Lets the user correct a
+// mismatch by picking a different candidate before logging.
+export async function attachCandidates(item: {
+  ingredient_name: string;
+  grams: number;
+  portion_text: string;
+}): Promise<BreakdownCandidate> {
+  const existing = getIngredientByName(item.ingredient_name);
+  const dbMatch = existing
+    ? { id: existing.id, name: existing.name, source: existing.source }
+    : null;
+  const [usda, fineli] = await Promise.all([
+    searchFoodCandidates(item.ingredient_name, { pageSize: 5 }).catch(() => []),
+    Promise.resolve(searchFineliFoodCandidates(item.ingredient_name, 5)),
+  ]);
+  return {
+    ingredient_name: item.ingredient_name,
+    grams: item.grams,
+    portion_text: item.portion_text,
+    db_match: dbMatch,
+    usda_candidates: usda,
+    fineli_candidates: fineli,
+  };
 }
 
 // ---- add_meal ----
@@ -488,6 +495,44 @@ export function deleteMeal(userId: number, mealId: number): void {
     .run(mealId, userId);
   if (info.changes === 0)
     throw new MealError("not_found", "meal not found", "list_meals");
+}
+
+// Re-log a prior meal as a fresh entry for today: copies the source meal's
+// description + items (ingredient_id, grams, portion_text verbatim) onto a
+// new meals row with eaten_at=now. Used by the suggestion-chip "tap a meal
+// you've had before" flow — gives exact portions, no LLM round-trip. Source
+// must belong to the caller; not_found if missing or owned by another user.
+export function replayMeal(userId: number, sourceMealId: number): Meal {
+  const source = getMeal(userId, sourceMealId);
+  if (!source)
+    throw new MealError("not_found", "meal not found", "list_meals");
+  if (source.items.length === 0)
+    throw new MealError("bad_request", "source meal has no items");
+  const db = getDb();
+  const eatenAt = isoNow();
+  const prefs = getPreferences(userId);
+  const localDate = dateInTimezone(new Date(eatenAt), prefs.timezone);
+  const newId = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO meals (user_id, description, eaten_at, local_date, notes)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(userId, source.description, eatenAt, localDate, source.notes) as {
+      lastInsertRowid: number | bigint;
+    };
+    const id = Number(info.lastInsertRowid);
+    const ins = db.prepare(
+      `INSERT INTO meal_items (meal_id, ingredient_id, grams, portion_text)
+       VALUES (?, ?, ?, ?)`,
+    );
+    for (const it of source.items)
+      ins.run(id, it.ingredient_id, it.grams, it.portion_text);
+    return id;
+  })();
+  const meal = getMeal(userId, newId);
+  if (!meal) throw new MealError("internal", "meal vanished after insert");
+  return meal;
 }
 
 // ---- nutrition summary for a day ----

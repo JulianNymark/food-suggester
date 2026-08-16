@@ -3,4 +3,6 @@ verifyDepsBeforeRun: false
 allowBuilds:
   better-sqlite3: true
   koffi: true
+  onnxruntime-node: true
+  protobufjs: true
   sharp: true

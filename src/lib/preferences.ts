@@ -95,6 +95,10 @@ export type UserPreferences = {
   timezone_set: boolean;
   pinned_model: string | null;
   pinned_endpoint: string | null;
+  // The user's own OpenRouter API key (overrides the shared wallet when set).
+  // We expose only whether it's set — the raw key is never serialized to the
+  // client (it's a secret). Write path: PUT /api/preferences { openrouter_token }.
+  openrouter_token_set: boolean;
 };
 
 type PreferencesRow = {
@@ -114,6 +118,7 @@ type PreferencesRow = {
   timezone: string | null;
   pinned_model: string | null;
   pinned_endpoint: string | null;
+  openrouter_token: string | null;
 };
 
 const LIFESTYLE_LEVELS = new Set<string>(Object.keys(LIFESTYLE_MULTIPLIERS));
@@ -126,7 +131,8 @@ export function getPreferences(userId: number): UserPreferences {
     .prepare(
       `SELECT diet, allergies, quick_easy, disliked_ingredients, notes, gender,
               weight_kg, age, height_cm, activity_level, lifestyle_activity,
-              exercise_hours_per_week, exercise_intensity, timezone, pinned_model, pinned_endpoint
+              exercise_hours_per_week, exercise_intensity, timezone, pinned_model, pinned_endpoint,
+              openrouter_token
        FROM preferences WHERE user_id = ?`,
     )
     .get(userId) as PreferencesRow | undefined;
@@ -160,6 +166,7 @@ export function getPreferences(userId: number): UserPreferences {
     timezone_set: isValidTimezone(row?.timezone),
     pinned_model: row?.pinned_model ?? null,
     pinned_endpoint: row?.pinned_endpoint ?? null,
+    openrouter_token_set: !!(row?.openrouter_token && row.openrouter_token.length > 0),
   };
 }
 

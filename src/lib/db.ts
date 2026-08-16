@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { mkdirSync, unlinkSync, readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NUTRIENT_SEED } from "@/lib/nutrientSeed";
@@ -695,6 +695,136 @@ const MIGRATIONS: Migration[] = [
       );
     },
   },
+  {
+    version: 21,
+    description: "sessions: create sessions table for server-side revocable sessions (replaces stateless HMAC cookie)",
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS sessions (
+          id           TEXT PRIMARY KEY,
+          user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+          expires_at   TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+      `);
+    },
+  },
+  {
+    version: 22,
+    description: "ingredient_nutrients: add FK on nutrient_slug → nutrients(slug) via table rebuild (SQLite can't ALTER TABLE ADD CONSTRAINT)",
+    up: (db) => {
+      // Count orphans before rebuild so we can log how many were dropped.
+      const before = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c FROM ingredient_nutrients in_n
+             WHERE NOT EXISTS (SELECT 1 FROM nutrients n WHERE n.slug = in_n.nutrient_slug)`,
+          )
+          .get() as { c: number }
+      ).c;
+      db.exec(`
+        CREATE TABLE ingredient_nutrients_new (
+          id              INTEGER PRIMARY KEY AUTOINCREMENT,
+          ingredient_id   INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+          nutrient_slug   TEXT NOT NULL REFERENCES nutrients(slug) ON DELETE CASCADE,
+          amount_per_100g REAL NOT NULL,
+          unit            TEXT NOT NULL,
+          source          TEXT,
+          fetched_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+          UNIQUE (ingredient_id, nutrient_slug)
+        );
+        INSERT OR IGNORE INTO ingredient_nutrients_new
+          (ingredient_id, nutrient_slug, amount_per_100g, unit, source, fetched_at)
+          SELECT in_n.ingredient_id, in_n.nutrient_slug, in_n.amount_per_100g,
+                 in_n.unit, in_n.source, in_n.fetched_at
+            FROM ingredient_nutrients in_n
+            JOIN nutrients n ON n.slug = in_n.nutrient_slug;
+        DROP TABLE ingredient_nutrients;
+        ALTER TABLE ingredient_nutrients_new RENAME TO ingredient_nutrients;
+        CREATE INDEX idx_ingredient_nutrients_ing ON ingredient_nutrients(ingredient_id);
+      `);
+      const after = (
+        db.prepare(`SELECT COUNT(*) AS c FROM ingredient_nutrients`).get() as { c: number }
+      ).c;
+      console.log(
+        `[db] migration 22: ingredient_nutrients rebuilt with FK on nutrient_slug. Orphans dropped: ${before} (rows: ${before} → ${after}).`,
+      );
+    },
+  },
+  {
+    version: 23,
+    description: "ingredient_barcodes: create barcode → ingredient mapping table (OpenFoodFacts local cache)",
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS ingredient_barcodes (
+          barcode       TEXT PRIMARY KEY,
+          ingredient_id INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+          created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+        );
+      `);
+    },
+  },
+  {
+    version: 24,
+    description: "preferences: add openrouter_token column (user's own OpenRouter API key — overrides the shared wallet when set)",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(preferences)`).all() as { name: string }[];
+      if (!new Set(cols.map((c) => c.name)).has("openrouter_token")) {
+        db.exec(`ALTER TABLE preferences ADD COLUMN openrouter_token TEXT`);
+      }
+    },
+  },
+  {
+    version: 25,
+    description: "icons: create icons table (ingredient food icons stored as webp BLOBs — single-file portability with the rest of the data)",
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS icons (
+          ingredient_id INTEGER PRIMARY KEY REFERENCES ingredients(id) ON DELETE CASCADE,
+          webp          BLOB NOT NULL,
+          created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+        );
+      `);
+    },
+  },
+  {
+    version: 26,
+    description: "meal_icons: create meal_icons table (per-meal-description icon cache — keyed by normalized description so identical meal text shares one icon across users). Numeric id is the URL key (keeps URLs short and opaque).",
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS meal_icons (
+          id              INTEGER PRIMARY KEY AUTOINCREMENT,
+          description_key TEXT NOT NULL UNIQUE,
+          description     TEXT NOT NULL,
+          webp            BLOB NOT NULL,
+          created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+        );
+      `);
+    },
+  },
+  {
+    version: 27,
+    description: "meal_icons: add content_hash (sha256(webp)[..16 hex]) — the URL key becomes content-addressed, so the immutable browser cache can never alias one meal's icon to another (per-DB-sequence numeric ids collide across DB copies)",
+    up: (db) => {
+      const cols = db.prepare(`PRAGMA table_info(meal_icons)`).all() as { name: string }[];
+      if (!cols.some((c) => c.name === "content_hash")) {
+        db.exec(`ALTER TABLE meal_icons ADD COLUMN content_hash TEXT`);
+      }
+      const rows = db
+        .prepare(`SELECT id, webp FROM meal_icons WHERE content_hash IS NULL`)
+        .all() as { id: number; webp: Buffer }[];
+      const upd = db.prepare(`UPDATE meal_icons SET content_hash = ? WHERE id = ?`);
+      for (const r of rows) {
+        const hash = createHash("sha256").update(r.webp).digest("hex").slice(0, 16);
+        upd.run(hash, r.id);
+      }
+      db.exec(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_meal_icons_content_hash ON meal_icons (content_hash)`,
+      );
+    },
+  },
 ];
 
 // NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs
@@ -810,6 +940,12 @@ export function sweepStaleChatTurns(db: Database.Database) {
        WHERE role = 'assistant' AND status = 'pending'
          AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 minutes')`,
   ).run();
+  // Expired sessions: a session row whose expires_at has passed can no longer
+  // resolve a bearer token, so prune them at boot to bound the table size.
+  // Scales with user count, not request count — cheap enough to run every boot.
+  db.exec(
+    `DELETE FROM sessions WHERE expires_at < strftime('%Y-%m-%dT%H:%M:%SZ','now')`,
+  );
 }
 
 export function getDb(): Database.Database {

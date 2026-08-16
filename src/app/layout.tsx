@@ -1,8 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
-import { cookies } from "next/headers";
-import { parseSessionCookie, getUser } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { getUser } from "@/lib/auth";
 import { getPreferences } from "@/lib/preferences";
 import LogoutButton from "./LogoutButton";
 import { TimezoneSync } from "./TimezoneSync";
@@ -18,6 +16,9 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  minimumScale: 1,
+  maximumScale: 1,
+  userScalable: false,
   viewportFit: "cover",
 };
 
@@ -30,15 +31,9 @@ async function getHeaderUser(): Promise<{
   username: string;
   is_admin: boolean;
 } | null> {
-  const store = await cookies();
-  const publicId = parseSessionCookie(store.get("fs_sess")?.value);
-  if (publicId == null) return null;
-  const db = getDb();
-  const row = db
-    .prepare(`SELECT username, is_admin FROM users WHERE public_id = ?`)
-    .get(publicId) as { username: string; is_admin: number } | undefined;
-  if (!row) return null;
-  return { username: row.username, is_admin: !!row.is_admin };
+  const me = await getUser();
+  if (!me) return null;
+  return { username: me.username, is_admin: me.is_admin };
 }
 
 function HeaderUser({

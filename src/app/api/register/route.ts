@@ -53,7 +53,8 @@ export async function POST(req: Request) {
           `INSERT INTO users (public_id, username, password_hash, is_admin) VALUES (?, ?, ?, ?)`,
         )
         .run(publicId, username, hashPassword(password), count === 0 ? 1 : 0);
-      await setSessionCookie(publicId);
+      const userId = Number(info.lastInsertRowid);
+      await setSessionCookie(userId);
       return json({ ok: true, created: true });
     } catch {
       return apiError(409, "exists", "Username already taken.");

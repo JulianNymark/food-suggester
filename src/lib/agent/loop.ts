@@ -1,5 +1,5 @@
 import type OpenAI from "openai";
-import { getLlm } from "@/lib/llm";
+import { getLlm, getUserOpenRouterToken, friendlyOpenRouterError, OpenRouterWalletError } from "@/lib/llm";
 import { resolveRouting } from "@/lib/providers";
 import { nutritionGaps } from "@/lib/meals";
 import { getDb } from "@/lib/db";
@@ -299,6 +299,13 @@ Do NOT loop forever — one review_ingredient pass, one round of fixes, then mov
 
 Use update_nutrient for user-supplied RDI overrides or name/category/description fixes (admin only — modifies global definitions). Use merge_nutrients to eliminate duplicate nutrient entries. Use delete_ingredient_nutrient to remove a bad value from a specific ingredient.
 
+## Icons
+
+Each ingredient can have a generated food icon (shown in suggestion chips). Each meal DESCRIPTION can also have a generated icon (shown on meal chips — the icon represents the dish/packaging as actually presented, e.g. a takeaway box for "the vegan from tunco"). Regenerating icons is a separate task from nutrition work — DON'T confuse the two. Triggers: "regenerate the icons for X", "redo the icon for X", "reroll X's icon", "the X icon looks wrong/ugly", "refresh icons for [list]".
+- Ingredient icons: when the user gives ingredient NAMES (the usual case), first resolve each to its ingredient_id via search_ingredients (fuzzy) or get_ingredient (exact), then call regenerate_icon once per ingredient. Resolve all names in parallel, then regenerate all in parallel — do NOT search then log them as meals.
+- Meal icons: when the user gives a MEAL description (verbatim, as shown on the chip), call regenerate_meal_icon(description). Multi-ingredient meals (e.g. "oatmeal with banana and peanut butter") and branded/packaged products (e.g. "the vegan tunco") usually want a meal icon, NOT an ingredient icon.
+Icon regen is admin-only and fire-and-forget: the tool returns immediately and the new icon shows up after a reload.
+
 ## General operating rules
 
 - BE PROACTIVE: if routine setup needs doing (bootstrapping RDIs, filling a null, fixing an obvious duplicate), DO IT in the same turn — don't ask permission. Only ask when a choice is genuinely the user's (diet, preferences, what they ate).
@@ -332,7 +339,6 @@ export async function runAgentLoop(opts: {
   signal?: AbortSignal | null; // cancel signal — checked between iterations + passed to LLM fetch
   appBaseUrl?: string | null; // for self-ping keepalive (fly.io auto-stop prevention)
 }): Promise<AgentResult> {
-  const llm = getLlm();
   const ctx: ToolCtx = {
     userId: opts.userId,
     isAdmin: opts.isAdmin,
@@ -370,9 +376,14 @@ export async function runAgentLoop(opts: {
   // move in the ~30-60s a loop takes.
   const prefs = getPreferences(opts.userId);
   const routing = await resolveRouting(prefs.pinned_model, prefs.pinned_endpoint);
+  // A user's own OpenRouter token (set in Preferences) overrides the shared
+  // wallet — guarantees them tokens/app usage when the shared wallet is empty.
+  const userToken = getUserOpenRouterToken(opts.userId);
+  const llm = getLlm(userToken);
   log.debug("agent.loop.routing", {
     model: routing.model,
     pinned: routing.pinned,
+    own_key: !!userToken,
   });
 
   // Self-ping keepalive: fly.io auto_stop_machines = 'stop' will shut down
@@ -448,6 +459,10 @@ export async function runAgentLoop(opts: {
       if (opts.signal?.aborted) {
         return null;
       }
+      // Friendly 402 / wallet-empty: surface an actionable message pointing
+      // the user to Preferences to add their own OpenRouter key.
+      const friendly = friendlyOpenRouterError(e, !!userToken);
+      if (friendly) throw new OpenRouterWalletError(friendly);
       throw e;
     });
     if (res === null) {

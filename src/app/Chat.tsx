@@ -3,9 +3,12 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Markdown } from "@/components/Markdown";
-import { X } from "lucide-react";
+import { X, ScanBarcode, Camera } from "lucide-react";
 import { ThinkingIndicator } from "@/components/ThinkingIndicator";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { BarcodeScanner } from "@/components/BarcodeScanner";
+import { PhotoUploader } from "@/components/PhotoUploader";
+import { SuggestionChips } from "@/components/SuggestionChips";
 
 type TranscriptEntry = {
   tool: string;
@@ -190,6 +193,10 @@ export function Chat() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
   const [queued, setQueued] = useState<string[]>([]);
+  const [showScanner, setShowScanner] = useState(false);
+  const [showPhoto, setShowPhoto] = useState(false);
+  const [chipRefresh, setChipRefresh] = useState(0);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const wasPending = useRef(false);
@@ -282,8 +289,10 @@ export function Chat() {
     if (!hasPending) {
       if (wasPending.current) {
         // Just finished — the agent may have changed DB state (meals,
-        // ingredients); refresh server-rendered sections of the page.
+        // ingredients); refresh server-rendered sections of the page and
+        // the gap-driven suggestion chips.
         router.refresh();
+        setChipRefresh((n) => n + 1);
       }
       wasPending.current = false;
       // Auto-drain the queue: if the user typed messages while the bot
@@ -503,8 +512,27 @@ export function Chat() {
         </div>
       ))}
 
+      <SuggestionChips
+        refreshKey={chipRefresh}
+        onLogged={() => {
+          router.refresh();
+          setChipRefresh((n) => n + 1);
+        }}
+        onSuggest={(text) => {
+          // Canned intent prompt — goes through the same path as a typed
+          // message (queued while the agent is busy). `text` is the
+          // intent-specific prompt from the quick-intent chip row.
+          if (hasPending) {
+            setQueued((q) => [...q, text]);
+            return;
+          }
+          void sendRaw(text);
+        }}
+      />
+
       <form onSubmit={send} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <textarea
+          ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -513,7 +541,7 @@ export function Chat() {
               send(e as unknown as React.FormEvent);
             }
           }}
-          placeholder={"Message the dietitian… (Enter to send, Shift+Enter for new line)"}
+          placeholder={"Ask what to eat — or log a meal… (Enter to send, Shift+Enter for new line)"}
           rows={4}
           style={{ width: "100%", minHeight: "120px", resize: "vertical" }}
           maxLength={8000}
@@ -525,6 +553,24 @@ export function Chat() {
             {input.length}/8000
           </span>
           <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => setShowScanner(true)}
+              aria-label="Scan barcode"
+              style={{ display: "flex", alignItems: "center", gap: 6 }}
+            >
+              <ScanBarcode size={18} />
+              <span className="hidden sm:inline">Scan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPhoto(true)}
+              aria-label="Log meal from photo"
+              style={{ display: "flex", alignItems: "center", gap: 6 }}
+            >
+              <Camera size={18} />
+              <span className="hidden sm:inline">Photo</span>
+            </button>
             {hasPending && (
               <button
                 type="button"
@@ -545,6 +591,8 @@ export function Chat() {
           </div>
         </div>
       </form>
+      {showScanner && <BarcodeScanner onDismiss={() => setShowScanner(false)} />}
+      {showPhoto && <PhotoUploader onDismiss={() => setShowPhoto(false)} />}
     </div>
   );
 }

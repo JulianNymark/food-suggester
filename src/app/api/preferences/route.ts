@@ -50,6 +50,7 @@ export async function PUT(req: Request) {
           timezone?: unknown;
           pinned_model?: unknown;
           pinned_endpoint?: unknown;
+          openrouter_token?: unknown;
         }
       | null;
 
@@ -191,6 +192,18 @@ export async function PUT(req: Request) {
         patch.pinned_endpoint = body.pinned_endpoint.trim();
       } else {
         return apiError(400, "invalid_endpoint", "pinned_endpoint must be a non-empty endpoint tag string (e.g. \"crusoe/fp8\"), or null to clear");
+      }
+    }
+    // User's own OpenRouter API key. Overrides the shared wallet when set.
+    // null/empty string clears it (falls back to shared). Never echoed back
+    // in full — GET returns only openrouter_token_set.
+    if (body?.openrouter_token !== undefined) {
+      if (body.openrouter_token === null || (typeof body.openrouter_token === "string" && body.openrouter_token.trim() === "")) {
+        patch.openrouter_token = null;
+      } else if (typeof body.openrouter_token === "string" && body.openrouter_token.trim().length > 0 && body.openrouter_token.length < 256) {
+        patch.openrouter_token = body.openrouter_token.trim();
+      } else {
+        return apiError(400, "invalid_token", "openrouter_token must be a non-empty string (≤256 chars), or null/empty to clear");
       }
     }
 

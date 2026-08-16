@@ -133,3 +133,69 @@ export function getLlmUsageByUser(): LlmUsageByUser[] {
     )
     .all() as LlmUsageByUser[];
 }
+
+// ---- tag breakdown (global + per-user×tag) ----
+
+// Friendly display labels for the tags stamped by each call site. Maps the
+// raw snake_case tag (as written in the code) to a human-readable purpose.
+// Unmapped tags fall back to the raw string.
+export const LLM_TAG_LABELS: Record<string, string> = {
+  agent_loop: "Food agent",
+  breakdown: "Meal breakdown",
+  photo: "Photo analysis",
+  icon: "Icon generation",
+  record_rdi_batch: "RDI extraction",
+  record_nutrient_meta: "Nutrient metadata",
+};
+
+export function tagLabel(tag: string | null | undefined): string {
+  if (!tag) return "Unknown";
+  return LLM_TAG_LABELS[tag] ?? tag;
+}
+
+export type LlmUsageByTag = LlmUsageTotals & { tag: string };
+
+export function getLlmUsageByTag(): LlmUsageByTag[] {
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT tag,
+              COUNT(*) AS requests,
+              COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+              COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              COALESCE(SUM(cost_usd), 0) AS cost_usd
+       FROM llm_usage
+       GROUP BY tag
+       ORDER BY cost_usd DESC`,
+    )
+    .all() as LlmUsageByTag[];
+}
+
+export type LlmUsageByUserAndTag = LlmUsageTotals & {
+  user_id: number | null;
+  username: string | null;
+  tag: string;
+  last_seen_at: string | null;
+};
+
+export function getLlmUsageByUserAndTag(): LlmUsageByUserAndTag[] {
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT lu.user_id AS user_id,
+              u.username AS username,
+              lu.tag AS tag,
+              (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = lu.user_id) AS last_seen_at,
+              COUNT(*) AS requests,
+              COALESCE(SUM(lu.prompt_tokens), 0) AS prompt_tokens,
+              COALESCE(SUM(lu.completion_tokens), 0) AS completion_tokens,
+              COALESCE(SUM(lu.total_tokens), 0) AS total_tokens,
+              COALESCE(SUM(lu.cost_usd), 0) AS cost_usd
+       FROM llm_usage lu
+       LEFT JOIN users u ON u.id = lu.user_id
+       GROUP BY lu.user_id, lu.tag
+       ORDER BY (lu.user_id IS NULL), lu.user_id, cost_usd DESC`,
+    )
+    .all() as LlmUsageByUserAndTag[];
+}

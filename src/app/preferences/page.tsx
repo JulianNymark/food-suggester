@@ -4,6 +4,8 @@ import { getPreferences } from "@/lib/preferences";
 import { BackLink } from "@/components/BackLink";
 import { PreferencesForm } from "./PreferencesForm";
 import { ProviderPinForm } from "./ProviderPinForm";
+import { OpenRouterKeyForm } from "./OpenRouterKeyForm";
+import { YourDataSection } from "./YourDataSection";
 import { MODEL_PAGE_URL, fetchModelInfo } from "@/lib/providers";
 
 export const dynamic = "force-dynamic";
@@ -65,6 +67,19 @@ export default async function PreferencesPage() {
           />
         </div>
       </section>
+
+      <section className="card" style={{ marginTop: "1rem" }}>
+        <h2>API key</h2>
+        <p className="muted">
+          The shared wallet can run out of credits. Bring your own OpenRouter
+          key to guarantee yourself tokens and keep the app running.
+        </p>
+        <div style={{ marginTop: "1rem" }}>
+          <OpenRouterKeyForm initialSet={prefs.openrouter_token_set} />
+        </div>
+      </section>
+
+      <YourDataSection />
     </main>
   );
 }
