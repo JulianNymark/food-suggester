@@ -34,7 +34,7 @@ const INTENTS = [
   { label: "Surprise me", prompt: "Suggest something to eat.", Icon: Dices },
 ] as const;
 
-// A row of gap-driven suggestion chips (max 5 from the server) plus a
+// A row of gap-driven suggestion chips (max 6 from the server) plus a
 // quick-intent chip row below: small text-only pills that fire canned
 // intent prompts ("warm", "light", "high protein", "quick", "surprise me")
 // into the agent. The intent row is visually distinct from meal tiles

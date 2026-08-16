@@ -400,15 +400,15 @@ export function selectChips(
   //    - an ingredient chip is dropped if a single-item meal chip already
   //      covers that ingredient (same icon, same name — the meal chip also
   //      offers exact replay, so it dominates).
-  //    Max 5 — the client appends a fixed "suggest something" button as the
-  //    6th slot, so the row stays a uniform 6 tiles.
+  //    Max 6 — enough slots to surface a diverse set of gap-filling meals
+  //    and ingredients without overflowing the chip row.
   scored.sort((a, b) => b.score - a.score);
   const picked: Scored[] = [];
   const seenMealIds = new Set<number>();
   const seenIngredientIds = new Set<number>();
   const usedAsSingleItemMealIng = new Set<number>();
   for (const s of scored) {
-    if (picked.length >= 5) break;
+    if (picked.length >= 6) break;
     if (s.kind === "meal") {
       if (seenMealIds.has(s.id)) continue;
       seenMealIds.add(s.id);
