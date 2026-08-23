@@ -32,7 +32,7 @@ import {
   type BreakdownNutrient,
 } from "@/components/NutritionBreakdown";
 import { RelativeTime } from "@/components/RelativeTime";
-import { Star } from "lucide-react";
+import { Star, UtensilsCrossed } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -71,6 +71,7 @@ export type MealWithData = {
   description: string;
   eaten_at: string;
   notes: string | null;
+  icon_url: string | null;
   items: {
     ingredient_id: number;
     ingredient_name: string;
@@ -249,6 +250,46 @@ function aggregateDayNutrition(meals: MealWithData[]): BreakdownNutrient[] {
   return [...map.values()];
 }
 
+function MealEntryIcon({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (failed)
+    return (
+      <span
+        style={{
+          width: 96,
+          height: 96,
+          flexShrink: 0,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          border: "1px solid var(--border)",
+          borderRadius: 18,
+          color: "var(--muted)",
+        }}
+      >
+        <UtensilsCrossed size={48} aria-hidden="true" />
+      </span>
+    );
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      width={96}
+      height={96}
+      style={{
+        objectFit: "contain",
+        flexShrink: 0,
+        border: "1px solid var(--border)",
+        borderRadius: 18,
+        padding: 3,
+      }}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function EntriesList({
   meals,
   nutrientMeta,
@@ -274,16 +315,19 @@ function EntriesList({
       {meals.map((m) => (
         <div key={m.id} className="meal-subcard">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-            <div className="min-w-0 flex-1">
-              <strong className="break-words" style={{ fontSize: "0.95rem" }}>
-                {m.description}
-              </strong>
-              <span
-                className="muted block"
-                style={{ fontSize: "0.78rem", marginTop: 2 }}
-              >
-                <RelativeTime isoTime={m.eaten_at} timezone={timezone} />
-              </span>
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              {m.icon_url && <MealEntryIcon src={m.icon_url} />}
+              <div className="min-w-0">
+                <strong className="break-words" style={{ fontSize: "0.95rem" }}>
+                  {m.description}
+                </strong>
+                <span
+                  className="muted block"
+                  style={{ fontSize: "0.78rem", marginTop: 2 }}
+                >
+                  <RelativeTime isoTime={m.eaten_at} timezone={timezone} />
+                </span>
+              </div>
             </div>
             <div className="flex w-full flex-col items-start gap-2 sm:w-auto sm:items-end">
               <MealActions

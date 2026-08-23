@@ -3,6 +3,7 @@ import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { listMeals, mealNutrition, nutritionByDayRange } from "@/lib/meals";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
+import { mealIconHash, ensureMealIcon } from "@/lib/icons";
 import { dateOffset, dateAdd, todayInTimezone } from "@/lib/time";
 import { BackLink } from "@/components/BackLink";
 import { HistoryCharts, type MealWithData } from "./HistoryCharts";
@@ -39,19 +40,28 @@ export default async function HistoryPage() {
     { slug: string; name: string; description: string | null }
   >;
 
-  const mealsWithData: MealWithData[] = meals.map((m) => ({
-    id: m.id,
-    description: m.description,
-    eaten_at: m.eaten_at,
-    notes: m.notes,
-    items: m.items.map((it) => ({
-      ingredient_id: it.ingredient_id,
-      ingredient_name: it.ingredient_name,
-      grams: it.grams,
-      portion_text: it.portion_text,
-    })),
-    nutrition: mealNutrition(me.id, m.id, prefs),
-  }));
+  const mealsWithData: MealWithData[] = meals.map((m) => {
+    const mealHash = mealIconHash(m.description);
+    if (!mealHash) void ensureMealIcon(m.description, me.id);
+    return {
+      id: m.id,
+      description: m.description,
+      eaten_at: m.eaten_at,
+      notes: m.notes,
+      icon_url: mealHash
+        ? `/api/meal-icons/${mealHash}`
+        : m.items[0]
+          ? `/api/icons/${m.items[0].ingredient_id}`
+          : null,
+      items: m.items.map((it) => ({
+        ingredient_id: it.ingredient_id,
+        ingredient_name: it.ingredient_name,
+        grams: it.grams,
+        portion_text: it.portion_text,
+      })),
+      nutrition: mealNutrition(me.id, m.id, prefs),
+    };
+  });
 
   return (
     <main className="site-main">

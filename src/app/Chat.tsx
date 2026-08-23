@@ -459,6 +459,32 @@ export function Chat() {
             )}
           </div>
         ))}
+
+        {/* Suggestion chips live INSIDE the scrollable chat log (below the
+            last turn) so they don't eat fixed vertical space the chat itself
+            needs — they scroll away with the transcript and the stick-to-
+            bottom logic keeps them in view when at the bottom. Wrapped in a
+            plain block div so the component's fragment children aren't
+            split into gap-spaced flex items of the log. */}
+        <div style={{ marginTop: 6 }}>
+          <SuggestionChips
+            refreshKey={chipRefresh}
+            onLogged={() => {
+              router.refresh();
+              setChipRefresh((n) => n + 1);
+            }}
+            onSuggest={(text) => {
+              // Canned intent prompt — goes through the same path as a typed
+              // message (queued while the agent is busy). `text` is the
+              // intent-specific prompt from the quick-intent chip row.
+              if (hasPending) {
+                setQueued((q) => [...q, text]);
+                return;
+              }
+              void sendRaw(text);
+            }}
+          />
+        </div>
       </div>
 
       {err && <div style={{ color: "var(--warning)" }}>{err}</div>}
@@ -511,24 +537,6 @@ export function Chat() {
           </button>
         </div>
       ))}
-
-      <SuggestionChips
-        refreshKey={chipRefresh}
-        onLogged={() => {
-          router.refresh();
-          setChipRefresh((n) => n + 1);
-        }}
-        onSuggest={(text) => {
-          // Canned intent prompt — goes through the same path as a typed
-          // message (queued while the agent is busy). `text` is the
-          // intent-specific prompt from the quick-intent chip row.
-          if (hasPending) {
-            setQueued((q) => [...q, text]);
-            return;
-          }
-          void sendRaw(text);
-        }}
-      />
 
       <form onSubmit={send} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <textarea
