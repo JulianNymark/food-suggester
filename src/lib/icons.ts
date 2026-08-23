@@ -62,14 +62,20 @@ Reference: If a reference image is provided, match the distinctive shape, color,
 // contract identical (flat solid background, no cast shadow — angled views
 // tend to produce ground shadows that would float orphaned after the bg is
 // stripped).
-const MEAL_ICON_PROMPT = (name: string) => `Minimalist flat-design food illustration of ${name}.
-
+//
+// `contains` lists the meal's ingredient names — enrichment for when the
+// description is sparse ("lunch", "dinner"): the ingredients tell the model
+// what food is actually in the dish. The Composition line leans on them but
+// insists they're incorporated into the served dish, not rendered as a pile
+// of separate raw ingredients.
+const MEAL_ICON_PROMPT = (name: string, contains?: string[]) => `Minimalist flat-design food illustration of ${name}.
+${contains && contains.length > 0 ? `Contains: ${contains.join(", ")}.\n` : ""}
 Subject: A single serving of the food, centered, filling the frame.
 Camera angle: Three-quarter elevated view — the camera is positioned slightly above and in front of the food, looking down at approximately 45 degrees, as if looking down at a plate of food placed in front of you. BOTH the top surface AND the side of the food must be visible simultaneously so its form, height, and layering are distinguishable. This is a 3/4 angle, NOT a flat top-down view and NOT a side-profile view.
 Style: Soft rounded geometric shapes, subtle gradients, vibrant but natural colors. Icon style, glanceable at small size. Appetizing and tasty looking — glistening highlights, juicy-looking textures, appetizing sheen, steam suggested for warm dishes.
 Background: A flat solid pure white background (#FFFFFF) — uniform, no texture, no gradient, no shadow, no vignette, no checkerboard.
 Constraints: No cast shadow under the food. No text, no watermark, no hands, no utensils.
-Layout: If multiple items are described, arrange them on a plate slightly fanned or overlapping so each is recognizable from its side profile rather than reading as flat circles from above.
+Composition: Render the meal as it is actually served, matching the description's presentation ("a bowl of X" → a bowl of X). If it is a composed dish (porridge, soup, stew, salad, pasta, curry, wrap, sandwich), show that finished dish with the listed ingredients incorporated — mixed in, layered, or as a topping/garnish (e.g. banana slices on top of the oatmeal, NOT a bowl of oats beside a whole banana). Only if the meal is genuinely discrete items (two sandwiches, a protein bar and an apple) arrange them slightly fanned or overlapping on one plate so each is recognizable.
 Reference: If a reference image is provided, match the distinctive shape, color, and presentation of the real food shown — the icon should be recognizable as that specific dish, not a generic interpretation of the name. If the food is a branded or packaged product, render it in its distinctive packaging or typical serving vessel (takeout box, wrapper, can, pouch, carton) — not as generic standalone food.`;
 
 // Best-effort reference image: webSearch the ingredient name → take the top
@@ -367,10 +373,30 @@ function storeMealIcon(key: string, description: string, webp: Buffer): void {
 const mealInFlight = new Map<string, Promise<boolean>>();
 const mealFailedAt = new Map<string, number>();
 
+// Names for the set's ingredient ids — prompt enrichment so sparse meal
+// descriptions ("lunch") still tell the image model what food is in the
+// dish. Caller order, deduped, missing rows skipped.
+function ingredientNames(ids: number[]): string[] {
+  const db = getDb();
+  const distinct = [...new Set(ids)];
+  const ph = distinct.map(() => "?").join(",");
+  const rows = db
+    .prepare(`SELECT id, name FROM ingredients WHERE id IN (${ph})`)
+    .all(...distinct) as { id: number; name: string }[];
+  const byId = new Map(rows.map((r) => [r.id, r.name]));
+  return distinct
+    .map((id) => byId.get(id))
+    .filter((n): n is string => !!n);
+}
+
 // Fire-and-forget: generate (or reuse) the icon for a multi-ingredient
 // meal, keyed on its ingredient set. The description is only the image-gen
-// prompt (the first-seen phrasing for this food combination). Returns true
-// if an icon now exists.
+// prompt (the first-seen phrasing for this food combination) and STICKS:
+// once an icon exists this returns early, so later meals with the same
+// ingredients but a different (even richer) description reuse the stored
+// icon — one canonical image per food combination, never a re-gen. Only an
+// admin reroll replaces it (with the rerolled meal's description).
+// Returns true if an icon now exists.
 export function ensureMealIcon(
   ingredientIds: number[],
   description: string,
@@ -394,6 +420,9 @@ export function ensureMealIcon(
     }
     log.info("icon.meal.gen.start", { key, description, model: IMAGE_MODEL, own_key: !!userToken });
     try {
+      // Prompt enrichment: description (how it's served) + ingredient
+      // names (what's in it — rescues sparse descriptions like "lunch").
+      const contains = ingredientNames(ingredientIds);
       const refDataUrl = await fetchReferenceImage(description);
       const inputReferences = refDataUrl
         ? [{ type: "image_url" as const, image_url: { url: refDataUrl } }]
@@ -404,7 +433,7 @@ export function ensureMealIcon(
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(imageRequestBody(MEAL_ICON_PROMPT(description), inputReferences)),
+        body: JSON.stringify(imageRequestBody(MEAL_ICON_PROMPT(description, contains), inputReferences)),
       });
       if (!res.ok) {
         const errBody = await res.text().catch(() => "");
