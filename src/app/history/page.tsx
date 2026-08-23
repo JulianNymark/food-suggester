@@ -3,7 +3,7 @@ import { getDb } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { listMeals, mealNutrition, nutritionByDayRange } from "@/lib/meals";
 import { getPreferences, estimateTdee } from "@/lib/preferences";
-import { mealIconHash, ensureMealIcon } from "@/lib/icons";
+import { mealIconHashForItems, ensureMealIcon, ensureIcon } from "@/lib/icons";
 import { dateOffset, dateAdd, todayInTimezone } from "@/lib/time";
 import { BackLink } from "@/components/BackLink";
 import { HistoryCharts, type MealWithData } from "./HistoryCharts";
@@ -41,18 +41,31 @@ export default async function HistoryPage() {
   >;
 
   const mealsWithData: MealWithData[] = meals.map((m) => {
-    const mealHash = mealIconHash(m.description);
-    if (!mealHash) void ensureMealIcon(m.description, me.id);
+    // Canonical icon per food, reused everywhere: single-ingredient meals
+    // use the ingredient's icon; multi-ingredient meals use the icon keyed
+    // on their ingredient set (phrasing-independent). Missing icons are
+    // pre-warmed fire-and-forget; until they land the client falls back to
+    // the first ingredient's icon (or its placeholder).
+    const ingIds = m.items.map((it) => it.ingredient_id);
+    const distinctIds = new Set(ingIds);
+    let icon_url: string | null = null;
+    if (distinctIds.size === 1) {
+      const ing = m.items[0];
+      icon_url = `/api/icons/${ing.ingredient_id}`;
+      void ensureIcon(ing.ingredient_id, ing.ingredient_name, me.id);
+    } else if (distinctIds.size > 1) {
+      const hash = mealIconHashForItems(ingIds);
+      icon_url = hash
+        ? `/api/meal-icons/${hash}`
+        : `/api/icons/${m.items[0].ingredient_id}`;
+      if (!hash) void ensureMealIcon(ingIds, m.description, me.id);
+    }
     return {
       id: m.id,
       description: m.description,
       eaten_at: m.eaten_at,
       notes: m.notes,
-      icon_url: mealHash
-        ? `/api/meal-icons/${mealHash}`
-        : m.items[0]
-          ? `/api/icons/${m.items[0].ingredient_id}`
-          : null,
+      icon_url,
       items: m.items.map((it) => ({
         ingredient_id: it.ingredient_id,
         ingredient_name: it.ingredient_name,

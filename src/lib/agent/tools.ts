@@ -1275,27 +1275,38 @@ const regenerate_icon = asTool(
 
 const regenerate_meal_icon = asTool(
   "regenerate_meal_icon",
-  "Regenerate (reroll) the food icon for a MEAL (not an ingredient). Deletes the existing webp and fires a fresh image-generation call, keyed on the meal's verbatim description (so identical meal text shares one icon across users). Admin only — icon generation costs LLM credits and meal icons are shared. "
+  "Regenerate (reroll) the food icon for a MEAL (not an ingredient), by meal_id. Multi-ingredient meals have a meal icon keyed on their ingredient combination (one icon shared by every meal with those same ingredients, regardless of phrasing). A single-ingredient meal has no icon of its own — its canonical image IS the ingredient's icon, so this regenerates that ingredient icon (shared everywhere it appears). Admin only — icon generation costs LLM credits and icons are shared. "
   + "TRIGGERS: the user asks to regenerate / reroll / refresh the icon for a MEAL they've logged — e.g. 'regenerate the icon for my oatmeal with banana', 'reroll the tunco vegan icon', 'my breakfast icon looks wrong, redo it'. "
-  + "Do NOT confuse with regenerate_icon (which takes ingredient_id and is for ingredient-level icons). If the user names a single-ingredient food (banana, rice), prefer regenerate_icon with the ingredient's id; for a composite meal description, use this tool. "
-  + "Takes the meal's description verbatim (a string). Returns immediately; the new icon lands in a few seconds.",
+  + "Do NOT confuse with regenerate_icon (which takes ingredient_id directly). If the user names a single-ingredient food (banana, rice), prefer regenerate_icon with the ingredient's id; for a composite meal, find its meal_id via list_meals and use this tool. "
+  + "Returns immediately; the new icon lands in a few seconds (a reload picks it up).",
   {
     type: "object",
     properties: {
-      description: { type: "string", description: "The meal's verbatim description (the same text shown as the meal chip name)." },
+      meal_id: { type: "integer", description: "The meal whose icon to regenerate (find it via list_meals)." },
     },
-    required: ["description"],
+    required: ["meal_id"],
     additionalProperties: false,
   },
   async (args, ctx) => {
     if (!ctx.isAdmin)
       return errShape("requires_admin", "Regenerating icons costs LLM credits and icons are shared across all users. Ask an admin to do this.");
-    const desc = str(args.description);
-    if (!desc) return errShape("bad_request", "description required");
-    // Fire-and-forget — the tool returns immediately; the gen runs in the
-    // background. A reload of the chips view picks up the new webp.
-    void regenerateMealIcon(desc, ctx.userId);
-    return { ok: true, description: desc, note: "meal icon regeneration started — reload in a few seconds to see the new icon" };
+    const mealId = num(args.meal_id);
+    if (!mealId) return errShape("bad_request", "meal_id required");
+    // The sync part resolves what to reroll (meal icon vs ingredient icon);
+    // the generation itself is fire-and-forget in the background. A reload
+    // of the chips/history view picks up the new webp.
+    const r = regenerateMealIcon(mealId, ctx.userId);
+    if (r.kind === "not_found")
+      return errShape("not_found", `meal #${mealId} not found`);
+    void r.done;
+    return {
+      ok: true,
+      meal_id: mealId,
+      icon_kind: r.kind,
+      note: r.kind === "ingredient"
+        ? "single-ingredient meal — its ingredient icon (shared everywhere that ingredient appears) is regenerating; reload in a few seconds"
+        : "meal icon regeneration started — reload in a few seconds to see the new icon",
+    };
   },
 );
 

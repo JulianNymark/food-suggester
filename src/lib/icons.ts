@@ -289,22 +289,25 @@ export function readIcon(ingredientId: number): Buffer | null {
 }
 
 // ─── Meal icons ────────────────────────────────────────────────────────
-// Per-meal-description icon cache. Keyed by normalized description so the
-// same meal text shares one icon across users (e.g. two users both eating
-// "oatmeal with banana" reuse the same icon). Generation, dedupe, and
-// cooldown mirror the ingredient-icon path above; the border flood-fill
-// bg strip is identical (the gen prompt is shared).
+// Icon cache for MULTI-ingredient meals, keyed on the meal's sorted
+// distinct ingredient_ids ("mi:3,17,42") — NOT on the description text.
+// Description keying fragmented the cache: the same food logged as
+// "1 bar of barebells banana dream protein bar" and later "1 barebells
+// banana dream protein bar" missed the cache and paid for a second
+// generation of the same dish. Keying on the ingredient set makes the
+// icon canonical per food combination, shared across phrasings AND users.
+// Single-ingredient meals never land here — they reuse the ingredient's
+// canonical icon (one image per food, reused everywhere).
 
-// Normalization for the dedupe key: lowercase, collapse whitespace, strip
-// trailing punctuation. Just enough that trivial casing/punctuation variants
-// share a single icon; intentionally keeps distinct phrasings ("oatmeal with
-// banana" vs "oats + banana") as separate icons.
-export function mealIconKey(description: string): string {
-  return description
-    .toLowerCase()
-    .replace(/[\s\u00a0]+/g, " ")
-    .replace(/[.!,;:]+$/, "")
-    .trim();
+// Canonical set key for a meal's ingredient ids: sorted unique ids joined
+// by "," with an "mi:" prefix (namespaces the key away from any legacy
+// description-keyed rows). Returns null for fewer than 2 distinct
+// ingredients — single-item (and empty) meals use the ingredient-icon
+// path instead of a meal icon.
+export function mealIconSetKey(ingredientIds: number[]): string | null {
+  const ids = [...new Set(ingredientIds)].sort((a, b) => a - b);
+  if (ids.length < 2) return null;
+  return `mi:${ids.join(",")}`;
 }
 
 function mealIconExists(key: string): boolean {
@@ -315,23 +318,29 @@ function mealIconExists(key: string): boolean {
   return !!row;
 }
 
-// Look up the content hash for a meal description's icon (or null if
-// absent). The hash is the URL key for /api/meal-icons/:hash — opaque and
-// stable per image content (never the raw meal text).
-export function mealIconHash(description: string): string | null {
+// Look up the content hash for a meal's ingredient set (or null when no
+// icon exists yet — single-item meals always null; they use the
+// ingredient icon). The hash is the URL key for /api/meal-icons/:hash —
+// opaque and stable per image content.
+export function mealIconHashForItems(
+  ingredientIds: number[],
+): string | null {
+  const key = mealIconSetKey(ingredientIds);
+  if (!key) return null;
   const db = getDb();
   const row = db
     .prepare(`SELECT content_hash FROM meal_icons WHERE description_key = ?`)
-    .get(mealIconKey(description)) as { content_hash: string | null } | undefined;
+    .get(key) as { content_hash: string | null } | undefined;
   return row?.content_hash ?? null;
 }
 
-// True when a meal icon for this description is generating or about to be
-// (the chips route fires ensureMealIcon right after selectChips). False when
-// a recent failure put the key in the 24h cooldown — the client uses this to
+// True when a meal icon for this ingredient set is generating or about to
+// be (callers fire ensureMealIcon right after this lookup). False when a
+// recent failure put the key in the 24h cooldown — the client uses this to
 // decide whether re-polling for the finished icon is worthwhile.
-export function mealIconPending(description: string): boolean {
-  const key = mealIconKey(description);
+export function mealIconPendingForItems(ingredientIds: number[]): boolean {
+  const key = mealIconSetKey(ingredientIds);
+  if (!key) return false;
   const failed = mealFailedAt.get(key);
   return !(failed && Date.now() - failed < FAIL_COOLDOWN_MS);
 }
@@ -358,13 +367,16 @@ function storeMealIcon(key: string, description: string, webp: Buffer): void {
 const mealInFlight = new Map<string, Promise<boolean>>();
 const mealFailedAt = new Map<string, number>();
 
-// Fire-and-forget: generate (or reuse) the icon for a meal description.
-// Returns true if an icon now exists.
+// Fire-and-forget: generate (or reuse) the icon for a multi-ingredient
+// meal, keyed on its ingredient set. The description is only the image-gen
+// prompt (the first-seen phrasing for this food combination). Returns true
+// if an icon now exists.
 export function ensureMealIcon(
+  ingredientIds: number[],
   description: string,
   userId?: number | null,
 ): Promise<boolean> {
-  const key = mealIconKey(description);
+  const key = mealIconSetKey(ingredientIds);
   if (!key) return Promise.resolve(false);
   if (mealIconExists(key)) return Promise.resolve(true);
   const failed = mealFailedAt.get(key);
@@ -449,19 +461,45 @@ export function ensureMealIcon(
   return p;
 }
 
-// Force-regenerate a meal icon: drop the cached BLOB, clear cooldown, refire.
-// Admin tool path. Returns true once a new icon is stored.
-export async function regenerateMealIcon(
-  description: string,
+// Force-regenerate a meal's icon by meal id: drops the cached BLOB (if
+// any), clears cooldown, refires. A single-ingredient meal has no meal
+// icon of its own — its canonical image IS the ingredient icon, so this
+// regenerates that instead (shared everywhere the ingredient appears).
+// Reads the meal + items straight from the DB (admin tool path; meal icons
+// are shared across users, so no user scoping). The sync part resolves
+// what to reroll; `done` resolves once the new icon is stored.
+export function regenerateMealIcon(
+  mealId: number,
   userId?: number | null,
-): Promise<boolean> {
-  const key = mealIconKey(description);
-  if (!key) return false;
+): { kind: "ingredient" | "meal" | "not_found"; done: Promise<boolean> } {
   const db = getDb();
+  const meal = db
+    .prepare(`SELECT description FROM meals WHERE id = ?`)
+    .get(mealId) as { description: string } | undefined;
+  if (!meal) return { kind: "not_found", done: Promise.resolve(false) };
+  const ids = (
+    db
+      .prepare(`SELECT ingredient_id FROM meal_items WHERE meal_id = ?`)
+      .all(mealId) as { ingredient_id: number }[]
+  ).map((r) => r.ingredient_id);
+  const key = mealIconSetKey(ids);
+  if (!key) {
+    const ing = db
+      .prepare(`SELECT name FROM ingredients WHERE id = ?`)
+      .get(ids[0]) as { name: string } | undefined;
+    if (!ing) return { kind: "not_found", done: Promise.resolve(false) };
+    return {
+      kind: "ingredient",
+      done: regenerateIcon(ids[0], ing.name, userId),
+    };
+  }
   db.prepare(`DELETE FROM meal_icons WHERE description_key = ?`).run(key);
   mealFailedAt.delete(key);
   mealInFlight.delete(key);
-  return ensureMealIcon(description, userId);
+  return {
+    kind: "meal",
+    done: ensureMealIcon(ids, meal.description, userId),
+  };
 }
 
 // Read the cached webp BLOB for a meal icon by its content hash (or null

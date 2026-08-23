@@ -12,6 +12,7 @@ import {
 } from "@/lib/ingredients";
 import { searchFoodCandidates, type FoodCandidate } from "@/lib/usda";
 import { searchFineliFoodCandidates, type FineliFoodCandidate } from "@/lib/fineli";
+import { ensureIcon } from "@/lib/icons";
 import { log } from "@/lib/log";
 import { todayInTimezone, isoNow, dateInTimezone } from "@/lib/time";
 import { getPreferences, estimateTdee, type Gender, type UserPreferences } from "@/lib/preferences";
@@ -108,7 +109,13 @@ function rowToMeal(row: {
 // agent (or user) can refresh it later. Never throws for a missing ingredient.
 async function ensureIngredient(name: string, userId?: number | null): Promise<number> {
   const existing = getIngredientByName(name);
-  if (existing) return existing.id;
+  if (existing) {
+    // Pre-warm the ingredient's canonical icon — the resolve paths below
+    // fire ensureIcon, but this fast path skipped it, so long-standing
+    // ingredients sat icon-less until they surfaced as a chip.
+    void ensureIcon(existing.id, existing.name, userId);
+    return existing.id;
+  }
   try {
     const fresh = await lookupIngredient(name, userId);
     return fresh.id;
@@ -359,6 +366,9 @@ export async function addMealFromItems(
       let ingredient: StoredIngredient;
       if (existing) {
         ingredient = existing;
+        // Pre-warm the canonical ingredient icon (the store/enrich paths
+        // below fire ensureIcon; this reuse fast path didn't).
+        void ensureIcon(existing.id, existing.name, userId);
         if (item.fdc_id) {
           ingredient = await storeIngredientByFdcId(item.ingredient_name, item.fdc_id, userId);
         }

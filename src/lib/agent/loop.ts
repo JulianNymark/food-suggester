@@ -301,9 +301,9 @@ Use update_nutrient for user-supplied RDI overrides or name/category/description
 
 ## Icons
 
-Each ingredient can have a generated food icon (shown in suggestion chips). Each meal DESCRIPTION can also have a generated icon (shown on meal chips — the icon represents the dish/packaging as actually presented, e.g. a takeaway box for "the vegan from tunco"). Regenerating icons is a separate task from nutrition work — DON'T confuse the two. Triggers: "regenerate the icons for X", "redo the icon for X", "reroll X's icon", "the X icon looks wrong/ugly", "refresh icons for [list]".
+Each ingredient can have a generated food icon (shown in suggestion chips and for single-ingredient meals). Multi-ingredient meals get a meal icon keyed on their ingredient combination (one icon shared by every meal with those same ingredients, regardless of phrasing). Regenerating icons is a separate task from nutrition work — DON'T confuse the two. Triggers: "regenerate the icons for X", "redo the icon for X", "reroll X's icon", "the X icon looks wrong/ugly", "refresh icons for [list]".
 - Ingredient icons: when the user gives ingredient NAMES (the usual case), first resolve each to its ingredient_id via search_ingredients (fuzzy) or get_ingredient (exact), then call regenerate_icon once per ingredient. Resolve all names in parallel, then regenerate all in parallel — do NOT search then log them as meals.
-- Meal icons: when the user gives a MEAL description (verbatim, as shown on the chip), call regenerate_meal_icon(description). Multi-ingredient meals (e.g. "oatmeal with banana and peanut butter") and branded/packaged products (e.g. "the vegan tunco") usually want a meal icon, NOT an ingredient icon.
+- Meal icons: when the user points at a MEAL they've logged, find its meal_id via list_meals and call regenerate_meal_icon(meal_id). A single-ingredient meal has no separate icon — it uses the ingredient's icon, so regenerating it via regenerate_icon (with the ingredient's id) is equivalent.
 Icon regen is admin-only and fire-and-forget: the tool returns immediately and the new icon shows up after a reload.
 
 ## General operating rules

@@ -2,7 +2,7 @@ import { getDb } from "@/lib/db";
 import { nutritionGaps } from "@/lib/meals";
 import { getPreferences, type UserPreferences } from "@/lib/preferences";
 import { todayInTimezone } from "@/lib/time";
-import { mealIconHash, mealIconPending } from "@/lib/icons";
+import { mealIconHashForItems, mealIconPendingForItems } from "@/lib/icons";
 
 // ---- types ----
 
@@ -12,12 +12,20 @@ export type Chip =
       meal_id: number;
       name: string;
       icon_url: string;
-      // True while the meal-description icon is still generating server-side
-      // (no hash yet, no failure cooldown). Client re-polls until the hash
-      // URL appears; icon_url falls back to the ingredient icon meanwhile.
+      // True while the ingredient-set meal icon is still generating
+      // server-side (no hash yet, no failure cooldown). Client re-polls
+      // until the hash URL appears; icon_url falls back to the ingredient
+      // icon meanwhile. Always false for single-ingredient meal chips (no
+      // meal icon exists for those — they use the ingredient icon, whose
+      // URL is stable once it lands).
       icon_pending: boolean;
       icon_ingredient_id: number;
-      meal_description: string; // verbatim meal description — meal-icon lookup key
+      // Verbatim meal description — the image-gen prompt for the meal icon
+      // (not a cache key; the cache is keyed on the ingredient set).
+      meal_description: string;
+      // The meal's ingredient ids — the meal-icon set key + pre-warm input
+      // for the chips route.
+      meal_item_ids: number[];
       reason: string;
     }
   | { kind: "ingredient"; ingredient_id: number; name: string; icon_url: string; reason: string };
@@ -429,22 +437,36 @@ export function selectChips(
   return picked.map((s) => {
     const gap = s.topGapSlug ? gapDefs.find((g) => g.slug === s.topGapSlug) : null;
     if (s.kind === "meal") {
-      // Meal chip icon: prefer a meal-description-keyed icon (shows the dish /
-      // packaging as actually presented); fall back to the icon-ingredient
-      // icon (single-item meals are visually identical to their ingredient).
-      const mealDesc = mealById.get(s.id)!.description;
-      const mealHash = mealIconHash(mealDesc);
-      const iconUrl = mealHash
-        ? `/api/meal-icons/${mealHash}`
-        : `/api/icons/${s.iconIngId}`;
+      const meal = mealById.get(s.id)!;
+      const mealDesc = meal.description;
+      const ingIds = meal.items.map((it) => it.ingredient_id);
+      // Meal chip icon: one canonical image per food, reused everywhere.
+      // Single-ingredient meals use the ingredient's icon directly. Multi-
+      // ingredient meals use the ingredient-set meal icon (keyed on the
+      // food combination, not the phrasing); while it generates, fall back
+      // to the icon ingredient's icon and flag pending so the client
+      // re-polls until the hash URL appears.
+      let iconUrl: string;
+      let pending: boolean;
+      if (new Set(ingIds).size === 1) {
+        iconUrl = `/api/icons/${ingIds[0]}`;
+        pending = false;
+      } else {
+        const mealHash = mealIconHashForItems(ingIds);
+        iconUrl = mealHash
+          ? `/api/meal-icons/${mealHash}`
+          : `/api/icons/${s.iconIngId}`;
+        pending = !mealHash && mealIconPendingForItems(ingIds);
+      }
       return {
         kind: "meal" as const,
         meal_id: s.id,
         name: s.name,
         icon_url: iconUrl,
-        icon_pending: !mealHash && mealIconPending(mealDesc),
+        icon_pending: pending,
         icon_ingredient_id: s.iconIngId,
         meal_description: mealDesc,
+        meal_item_ids: ingIds,
         reason: gap
           ? `covers your ${gap.name} gap · had this before`
           : gapDefs.length === 0

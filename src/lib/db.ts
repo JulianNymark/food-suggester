@@ -825,6 +825,13 @@ const MIGRATIONS: Migration[] = [
       );
     },
   },
+  {
+    version: 28,
+    description: "meal_icons: re-key from meal description to ingredient set ('mi:' + sorted distinct ingredient_ids). Description keying fragmented the cache — the same food logged with different phrasing ('1 bar of X' vs '1 X') regenerated a second icon for the identical ingredient list. Single-ingredient meals stop using meal icons entirely: they reuse the ingredient's canonical icon. Clean slate: existing description-keyed rows are deleted and icons regenerate lazily on next view (approved one-time regen — a uniform data model beats preserving legacy rows).",
+    up: (db) => {
+      db.exec(`DELETE FROM meal_icons`);
+    },
+  },
 ];
 
 // NOTE: we deliberately do NOT auto-fix the historical energy/kJ data bugs

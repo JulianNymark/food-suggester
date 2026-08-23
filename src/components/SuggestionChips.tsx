@@ -11,6 +11,8 @@ type Chip =
       icon_url: string;
       icon_pending?: boolean;
       icon_ingredient_id: number;
+      // Verbatim meal description — server-side image-gen prompt for the
+      // meal icon (the icon cache is keyed on the ingredient set).
       meal_description: string;
       reason: string;
     }
