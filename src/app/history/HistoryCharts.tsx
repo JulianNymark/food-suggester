@@ -257,18 +257,18 @@ function MealEntryIcon({ src }: { src: string }) {
     return (
       <span
         style={{
-          width: 96,
-          height: 96,
+          width: 144,
+          height: 144,
           flexShrink: 0,
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "center",
           border: "1px solid var(--border)",
-          borderRadius: 18,
+          borderRadius: 24,
           color: "var(--muted)",
         }}
       >
-        <UtensilsCrossed size={48} aria-hidden="true" />
+        <UtensilsCrossed size={72} aria-hidden="true" />
       </span>
     );
   return (
@@ -276,14 +276,103 @@ function MealEntryIcon({ src }: { src: string }) {
     <img
       src={src}
       alt=""
-      width={96}
-      height={96}
+      width={144}
+      height={144}
       style={{
         objectFit: "contain",
         flexShrink: 0,
         border: "1px solid var(--border)",
-        borderRadius: 18,
+        borderRadius: 24,
         padding: 3,
+      }}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+// Icon-only tappable meal tile for the day cards in the daily list —
+// visually mirrors the suggestion chips on the home page (square, rounded,
+// border, no label). Sized so exactly 6 fit per row at desktop card width
+// (calc((100% - 5×8px gaps)/6), capped at the chip's 128px), wrapping to a
+// second row when a day has more meals. A 64px floor keeps tiles tappable
+// on mobile, where fewer fit per row. Tap opens MealDetail.
+function MealTile({ meal, onOpen }: { meal: MealWithData; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      title={meal.description}
+      aria-label={meal.description}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: "calc((100% - 40px) / 6)",
+        minWidth: 64,
+        maxWidth: 128,
+        aspectRatio: "1 / 1",
+        padding: 0,
+        borderRadius: 24,
+        border: "1px solid var(--border)",
+        background: "transparent",
+        flexShrink: 0,
+      }}
+    >
+      <MealTileIcon src={meal.icon_url} />
+    </button>
+  );
+}
+
+function MealTileIcon({ src }: { src: string | null }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (!src || failed)
+    return (
+      <UtensilsCrossed
+        size={40}
+        aria-hidden="true"
+        style={{ color: "var(--muted)" }}
+      />
+    );
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      style={{
+        width: "100%",
+        height: "100%",
+        objectFit: "contain",
+        padding: 4,
+      }}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function MealHeroIcon({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (failed)
+    return (
+      <UtensilsCrossed
+        size={160}
+        aria-hidden="true"
+        style={{ color: "var(--muted)" }}
+      />
+    );
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      width={320}
+      height={320}
+      style={{
+        width: "100%",
+        maxWidth: 320,
+        height: "auto",
+        objectFit: "contain",
       }}
       onError={() => setFailed(true)}
     />
@@ -957,6 +1046,89 @@ function TrendCharts({ days, range }: { days: DayData[]; range: "7" | "30" | "90
 
 // ---- Daily list (paginated day cards) ----
 
+// Meal dialog opened from a day-card tile — the meal at a larger size, in the
+// style of the home-page chip dialog (icon-forward hero) but within the
+// History Dialog family: hero icon, description, time, notes, edit/delete
+// actions, nutrition and ingredients.
+function MealDetail({
+  meal,
+  nutrientMeta,
+  weightKg,
+  tdeeKcal,
+  timezone,
+}: {
+  meal: MealWithData;
+  nutrientMeta: Map<string, { description?: string | null }>;
+  weightKg?: number;
+  tdeeKcal?: number;
+  timezone: string;
+}) {
+  return (
+    <>
+      <DialogTitle>{meal.description}</DialogTitle>
+      <DialogDescription asChild>
+        <div style={{ marginTop: -4 }}>
+          <RelativeTime isoTime={meal.eaten_at} timezone={timezone} />
+        </div>
+      </DialogDescription>
+
+      {meal.icon_url && (
+        <div style={{ display: "flex", justifyContent: "center" }}>
+          <MealHeroIcon src={meal.icon_url} />
+        </div>
+      )}
+
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <MealActions
+          mealId={meal.id}
+          description={meal.description}
+          eatenAt={meal.eaten_at}
+          notes={meal.notes}
+        />
+      </div>
+
+      {meal.notes && (
+        <p className="muted" style={{ fontSize: "0.85rem", margin: 0 }}>
+          {meal.notes}
+        </p>
+      )}
+
+      {meal.nutrition.length > 0 && (
+        <NutritionBreakdown
+          nutrients={meal.nutrition}
+          nutrientMeta={nutrientMeta}
+          weightKg={weightKg}
+          tdeeKcal={tdeeKcal}
+        />
+      )}
+
+      {meal.items.length > 0 && (
+        <details>
+          <summary
+            className="muted"
+            style={{ cursor: "pointer", fontSize: "0.82rem" }}
+          >
+            {meal.items.length} ingredient{meal.items.length === 1 ? "" : "s"}
+          </summary>
+          <ul style={{ marginTop: 4, paddingLeft: 20 }}>
+            {meal.items.map((it, i) => (
+              <li key={i} style={{ fontSize: "0.82rem" }}>
+                <Link href={`/ingredients/${it.ingredient_id}`}>
+                  {it.ingredient_name}
+                </Link>{" "}
+                — {Math.round(it.grams)}g
+                {it.portion_text && (
+                  <span className="muted"> ({it.portion_text})</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
 function DayDetail({
   date,
   meals,
@@ -1041,6 +1213,7 @@ function DailyList({
 }) {
   const [page, setPage] = useState(0);
   const [detailDate, setDetailDate] = useState<string | null>(null);
+  const [detailMealId, setDetailMealId] = useState<number | null>(null);
 
   const days = useMemo(() => {
     const byDate = new Map<string, MealWithData[]>();
@@ -1061,6 +1234,16 @@ function DailyList({
   const detailMeals = detailDate
     ? days.find(([d]) => d === detailDate)?.[1]
     : undefined;
+  const detailMeal =
+    detailMealId != null ? meals.find((m) => m.id === detailMealId) : undefined;
+
+  // Close the meal dialog if the meal vanishes from the list (deleted via
+  // MealActions inside the dialog → router.refresh → new meals prop).
+  useEffect(() => {
+    if (detailMealId != null && !meals.some((m) => m.id === detailMealId)) {
+      setDetailMealId(null);
+    }
+  }, [meals, detailMealId]);
 
   if (days.length === 0) {
     return <p className="muted">No logged days yet.</p>;
@@ -1077,27 +1260,51 @@ function DailyList({
           );
 
           return (
-            <button
-              key={date}
-              type="button"
-              className="meal-subcard"
-              style={{ cursor: "pointer", textAlign: "left", width: "100%" }}
-              onClick={() => setDetailDate(date)}
-            >
-              <strong style={{ fontSize: "0.95rem" }}>
-                {longDate(date)}
-              </strong>
-              <div
-                className="flex items-center gap-3"
-                style={{ marginTop: 4, fontSize: "0.85rem" }}
+            <div key={date} className="meal-subcard">
+              <button
+                type="button"
+                onClick={() => setDetailDate(date)}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  textAlign: "left",
+                  padding: 0,
+                  border: "none",
+                  background: "none",
+                  borderRadius: 0,
+                }}
               >
-                <span>
-                  {dayMeals.length} entr
-                  {dayMeals.length === 1 ? "y" : "ies"} · {kcal} kcal
-                </span>
-                <StarScore stars={stars} />
+                <strong style={{ fontSize: "0.95rem" }}>
+                  {longDate(date)}
+                </strong>
+                <div
+                  className="flex items-center gap-3"
+                  style={{ marginTop: 4, fontSize: "0.85rem" }}
+                >
+                  <span>
+                    {dayMeals.length} entr
+                    {dayMeals.length === 1 ? "y" : "ies"} · {kcal} kcal
+                  </span>
+                  <StarScore stars={stars} />
+                </div>
+              </button>
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  marginTop: 10,
+                }}
+              >
+                {dayMeals.map((m) => (
+                  <MealTile
+                    key={m.id}
+                    meal={m}
+                    onOpen={() => setDetailMealId(m.id)}
+                  />
+                ))}
               </div>
-            </button>
+            </div>
           );
         })}
       </div>
@@ -1148,6 +1355,25 @@ function DailyList({
               nutrition={aggregateDayNutrition(detailMeals)}
               nutrientMeta={nutrientMeta}
               metaMap={metaMap}
+              weightKg={weightKg}
+              tdeeKcal={tdeeKcal}
+              timezone={timezone}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={detailMealId !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailMealId(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl md:max-w-3xl lg:max-w-4xl">
+          {detailMeal && (
+            <MealDetail
+              meal={detailMeal}
+              nutrientMeta={nutrientMeta}
               weightKg={weightKg}
               tdeeKcal={tdeeKcal}
               timezone={timezone}
