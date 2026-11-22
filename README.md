@@ -139,6 +139,18 @@ fly deploy
 at `/data` (where the SQLite file lives). The Dockerfile builds the Next.js
 standalone output on `node:22-slim`.
 
+### a7s analytics
+
+The app serves the tracker at `/a7s/script.js` and receives events at `/a7s/e`.
+Neither route checks Global Privacy Control (`Sec-GPC`) or Do Not Track (`DNT`).
+The app does not send custom events or attach user account IDs to analytics.
+
+Register the exact production hostname in a7s and set `A7S_PROXY_TOKEN` as a
+Fly secret, using a proxy token for site `s_e3ebwmkd8s`. The event route trusts
+`Fly-Client-IP` from direct Fly Proxy ingress; review that trust if adding a CDN
+or another ingress path. After deployment, check that a pageview appears for
+this site in Shaper. An empty `204` alone does not confirm ingestion.
+
 ## Model provider selection
 
 The agent runs on OpenRouter's `z-ai/glm-5.2`. OpenRouter routes each request

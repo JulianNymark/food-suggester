@@ -88,6 +88,9 @@ export default async function RootLayout({
 
   return (
     <html lang="en">
+      <head>
+        <script defer src="/a7s/script.js" data-site="s_e3ebwmkd8s" data-endpoint="/a7s/e" />
+      </head>
       <body>
         <header className="site-header">
           <Link href="/" className="brand">Food Suggester</Link>
