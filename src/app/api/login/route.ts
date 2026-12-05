@@ -1,10 +1,16 @@
 import { getDb } from "@/lib/db";
-import { verifyPassword, setSessionCookie } from "@/lib/auth";
+import {
+  DUMMY_PASSWORD_HASH,
+  setSessionCookie,
+  verifyPassword,
+} from "@/lib/auth";
 import { apiError, handleApiError, json } from "@/lib/api";
 import { clientIpFromHeaders } from "@/lib/geo";
 import {
   loginBlocked,
+  loginBlockedByIp,
   recordLoginFailure,
+  recordLoginFailureByIp,
   resetLoginLimit,
 } from "@/lib/rateLimit";
 
@@ -27,19 +33,30 @@ export async function POST(req: Request) {
         "rate_limited",
         `Too many attempts. Try again in ${rl.retryAfter}s.`,
       );
+    // Also cap failures per IP across usernames, otherwise a fresh username
+    // gets a fresh bucket and enumeration is unbounded.
+    const ipRl = loginBlockedByIp(ip);
+    if (ipRl.blocked)
+      return apiError(
+        429,
+        "rate_limited",
+        `Too many attempts. Try again in ${ipRl.retryAfter}s.`,
+      );
 
     const db = getDb();
     const existing = db
       .prepare(`SELECT id, public_id, password_hash FROM users WHERE username = ?`)
       .get(username) as { id: number; public_id: string; password_hash: string } | undefined;
 
-    if (!existing) {
+    // Run a full hash check even when no user matched, using a dummy record so
+    // the unknown-user and wrong-password paths take comparable time and return
+    // the same generic error (no account-existence oracle).
+    const storedHash = existing?.password_hash ?? DUMMY_PASSWORD_HASH;
+    const passwordOk = verifyPassword(password, storedHash);
+    if (!existing || !passwordOk) {
       recordLoginFailure(key);
-      return apiError(404, "not_found", "No such user. Register first.");
-    }
-    if (!verifyPassword(password, existing.password_hash)) {
-      recordLoginFailure(key);
-      return apiError(401, "wrong_password", "Incorrect password.");
+      recordLoginFailureByIp(ip);
+      return apiError(401, "invalid_credentials", "Invalid username or password.");
     }
     resetLoginLimit(key);
     await setSessionCookie(existing.id);

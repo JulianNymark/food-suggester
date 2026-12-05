@@ -11,6 +11,12 @@ const SESSION_TTL_SECONDS = 60 * 60 * 24 * SESSION_TTL_DAYS;
 const SESSION_RENEW_DAYS = 15;
 const SCRYPT_KEYLEN = 64;
 
+// A syntactically valid scrypt record (salt:hash) used when a login names an
+// unknown account. Verifying against it performs the same scrypt work as a
+// real hash check so response timing cannot reveal whether the username exists.
+export const DUMMY_PASSWORD_HASH =
+  "0".repeat(32) + ":" + "0".repeat(SCRYPT_KEYLEN * 2);
+
 export const isProd = process.env.NODE_ENV === "production";
 
 // SESSION_SECRET is no longer used to HMAC the cookie (sessions live in the DB

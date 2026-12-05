@@ -38,6 +38,36 @@ export function resetLoginLimit(key: string): void {
   loginBuckets.delete(key);
 }
 
+// ---- login: coarse per-IP cap across usernames ----
+// The per-username bucket can be sidestepped by trying a fresh username for
+// every guess. This second bucket is keyed by IP only so enumeration attempts
+// share one budget instead of getting a new one per candidate username.
+const LOGIN_IP_MAX = 10;
+const LOGIN_IP_WINDOW_MS = 10 * 60 * 1000;
+const loginIpBuckets = new Map<string, Bucket>();
+
+export function loginBlockedByIp(
+  ip: string,
+): { blocked: false } | { blocked: true; retryAfter: number } {
+  const now = Date.now();
+  const b = loginIpBuckets.get(ip);
+  if (!b || b.resetAt <= now) return { blocked: false };
+  if (b.count >= LOGIN_IP_MAX) {
+    return { blocked: true, retryAfter: Math.ceil((b.resetAt - now) / 1000) };
+  }
+  return { blocked: false };
+}
+
+export function recordLoginFailureByIp(ip: string): void {
+  const now = Date.now();
+  const b = loginIpBuckets.get(ip);
+  if (!b || b.resetAt <= now) {
+    loginIpBuckets.set(ip, { count: 1, resetAt: now + LOGIN_IP_WINDOW_MS });
+    return;
+  }
+  b.count += 1;
+}
+
 // ---- register: 5 registrations per hour per IP ----
 const REGISTER_MAX = 5;
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
