@@ -35,6 +35,9 @@ export async function PATCH(
         hashPassword(body.password),
         target.id,
       );
+      // A password reset must invalidate every existing bearer session so
+      // tokens issued under the old password stop resolving immediately.
+      db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(target.id);
     }
     return json({ ok: true });
   } catch (e) {
